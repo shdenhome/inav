@@ -5165,3 +5165,16 @@ groups:
         field: lookaheadDistM
         min: 0
         max: 2000
+
+  - name: PG_DJI_DISARM_CONFIG
+    type: djiDisarmConfig_t
+    headers: ["io/osd_dji_hd.h"]
+    condition: USE_DJI_HD_OSD
+    members:
+      - name: osd_dji_disarm_delay
+        description: "Seconds to keep reporting ARMED on the DJI Native port after disarming. Motor shutdown is immediate. The Air Unit may remain in high power and overheat. 0 disables the delay."
+        field: delay
+        type: uint8_t
+        min: 0
+        max: 60
+        default_value: 0

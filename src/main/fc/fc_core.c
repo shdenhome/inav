@@ -91,6 +91,7 @@
 #include "flight/mixer.h"
 
 #include "io/motor_srxl2.h"
+#include "io/osd_dji_hd.h"
 #include "flight/servos.h"
 #include "flight/pid.h"
 #include "flight/imu.h"
@@ -522,6 +523,9 @@ void disarm(disarmReason_e disarmReason)
         beeper(BEEPER_DISARMING);      // emit disarm tone
 
         prearmWasReset = false;
+#ifdef USE_DJI_HD_OSD
+        djiOsdOnDisarm(lastDisarmTimeUs);
+#endif
     }
 }
 
