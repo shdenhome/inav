@@ -111,6 +111,7 @@ PG_DECLARE(djiDisarmConfig_t, djiDisarmConfig);
 void djiOsdSerialInit(void);
 void djiOsdSerialProcess(void);
 void djiOsdOnDisarm(timeUs_t disarmTime);
+bool djiOsdDisarmDelayActive(void);
 
 uint32_t djiPackArmingDisabledFlags(void);
 void djiPackBoxModeBitmask(boxBitmask_t * flightModeBitmask);

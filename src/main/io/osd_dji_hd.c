@@ -130,7 +130,7 @@ void djiOsdOnDisarm(timeUs_t disarmTime)
     djiDisarmDuration = djiDisarmConfig()->delay * USECS_PER_SEC;
 }
 
-static void djiUpdateDisarmDelay(void)
+bool djiOsdDisarmDelayActive(void)
 {
     // Reduce to 32 bits: on SysTick targets even 64-bit micros() wraps when
     // the 32-bit millisecond counter wraps. Retire the interval without requests.
@@ -138,6 +138,7 @@ static void djiUpdateDisarmDelay(void)
         (uint32_t)(micros() - djiDisarmStart) >= djiDisarmDuration)) {
         djiDisarmDuration = 0;
     }
+    return djiDisarmDuration != 0;
 }
 
 PG_REGISTER_WITH_RESET_TEMPLATE(djiOsdConfig_t, djiOsdConfig, PG_DJI_OSD_CONFIG, 3);
@@ -1285,9 +1286,6 @@ static mspResult_e djiProcessMspCommand(mspPacket_t *cmd, mspPacket_t *reply, ms
                 // to get actual BOX order. We need a special packBoxModeFlags()
                 boxBitmask_t flightModeBitmask;
                 djiPackBoxModeBitmask(&flightModeBitmask);
-                if (djiDisarmDuration) {
-                    bitArraySet(flightModeBitmask.bits, 0); // DJI ARMED bit, Native replies only
-                }
 
                 sbufWriteU16(dst, (uint16_t)cycleTime);
                 sbufWriteU16(dst, 0);
@@ -1562,8 +1560,6 @@ void djiOsdSerialProcess(void)
     if (!djiMspPort.port) {
         return;
     }
-
-    djiUpdateDisarmDelay();
 
     // Piggyback on existing MSP protocol stack, but pass our special command processing function
     mspSerialProcessOnePort(&djiMspPort, MSP_SKIP_NON_MSP_DATA, djiProcessMspCommand);

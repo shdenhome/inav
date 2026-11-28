@@ -5172,7 +5172,7 @@ groups:
     condition: USE_DJI_HD_OSD
     members:
       - name: osd_dji_disarm_delay
-        description: "Seconds to keep reporting ARMED on the DJI Native port after disarming. Motor shutdown is immediate. The Air Unit may remain in high power and overheat. 0 disables the delay."
+        description: "Seconds to keep reporting ARMED after disarming on the dedicated MSP DisplayPort port. Enable only for DJI video units. Motor shutdown is immediate. The Air Unit may remain in high power and overheat. 0 disables the delay."
         field: delay
         type: uint8_t
         min: 0
