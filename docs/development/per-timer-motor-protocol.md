@@ -114,3 +114,33 @@ mandatory DSHOT300 + STANDARD scenario, ordinary uniform PWM/DShot, disarm,
 failsafe, individual motor testing, ESC telemetry, passthrough, LED/servo DMA
 conflicts and both VTOL profiles. Verify old EEPROM upgrade, dump replay and
 new/old Configurator interoperability. Hardware acceptance remains pending.
+
+## Servo-capacity diagnostic correction
+
+Protocol writes now validate motor AND servo capacity against pending rules in
+both profiles, including an all-DEFAULT timer configuration. The allocation and
+validation share the same servo target-range calculation; duplicate rules do not
+consume additional outputs, but gaps and targets in the other profile do. SBUS
+and external servo protocols retain their existing capacity rules.
+
+`status` on STM32/AT32 now prints `PWM output capacity: motors required=...
+allocated=...; servos required=... allocated=...` from the boot configuration.
+This distinguishes actual demand from the active-profile preview. Failure still
+blocks all motor outputs; it must not be bypassed to restore ESC signalling.
+
+## Visible capacity error in Configurator
+
+Branch-local MSP2 `0x20A8` returns `[1,motorRequired,motorAllocated,servoRequired,servoAllocated,servoCapacity]`.
+Empty request uses current RAM timer modes. Optional request `[1,count,{timer,mode}...]`
+previews timer roles using the existing read-only allocation simulation. Exact length,
+version, unique/in-range timer IDs and modes are checked before simulation. No EEPROM
+or physical output reconfiguration occurs. SITL/RP2350 do not advertise this endpoint.
+Counts include rules in both RAM mixer profiles; servoCapacity accounts for SBUS or
+external protocols separately from physical PWM allocations.
+
+Mixer shows a red alert for shortages. After writing pending rules/modes into RAM,
+it rereads capacity and refuses EEPROM/reboot on shortage. Old firmware preserves
+its existing save path. Different profiles with sufficient combined resources are
+valid. The preview reflects loaded rules and proposed timer roles; newly edited
+rules are authoritatively rechecked during Save. This is not a live electrical
+signal or DMA-health check.

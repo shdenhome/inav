@@ -4549,6 +4549,12 @@ static void cliStatus(char *cmdline)
         cliPrintLinef("    Max concurrent: %d", gpsUbloxMaxGnss());
     }
 
+#if !defined(SITL_BUILD) && !defined(RP2350)
+    const timMotorServoHardware_t *outputs = pwmGetOutputAssignment();
+    cliPrintLinef("PWM output capacity: motors required=%d allocated=%d; servos required=%d allocated=%d",
+        getMotorCount(), outputs->maxTimMotorCount, getServoCount(), outputs->maxTimServoCount);
+#endif
+
     // If we are blocked by PWM init - provide more information
     if (getPwmInitError() != PWM_INIT_ERROR_NONE) {
         cliPrintLinef("PWM output init error: %s", getPwmInitErrorMessage());

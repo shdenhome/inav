@@ -5144,6 +5144,34 @@ bool mspFCProcessInOutCommand(uint16_t cmdMSP, sbuf_t *dst, sbuf_t *src, mspResu
         break;
 #endif
 #if !defined(SITL_BUILD) && !defined(RP2350)
+    case MSP2_INAV_OUTPUT_CAPACITY:
+        {
+            uint8_t modes[HARDWARE_TIMER_DEFINITION_COUNT];
+            bool seen[HARDWARE_TIMER_DEFINITION_COUNT] = { false };
+            for (unsigned i = 0; i < HARDWARE_TIMER_DEFINITION_COUNT; i++) modes[i] = timerOverrides(i)->outputMode;
+            if (dataSize) {
+                if (dataSize < 2 || sbufReadU8(src) != 1) { *ret = MSP_RESULT_ERROR; break; }
+                const unsigned count = sbufReadU8(src);
+                if (sbufBytesRemaining(src) != (int)(count * 2)) { *ret = MSP_RESULT_ERROR; break; }
+                bool valid = true;
+                for (unsigned i = 0; i < count; i++) {
+                    const unsigned timer = sbufReadU8(src), mode = sbufReadU8(src);
+                    if (timer >= HARDWARE_TIMER_DEFINITION_COUNT || mode > OUTPUT_MODE_BEEPER || seen[timer]) { valid = false; break; }
+                    seen[timer] = true; modes[timer] = mode;
+                }
+                if (!valid) { *ret = MSP_RESULT_ERROR; break; }
+            }
+            pwmOutputCapacity_t capacity;
+            pwmGetOutputCapacity(&capacity, modes);
+            sbufWriteU8(dst, 1);
+            sbufWriteU8(dst, capacity.motorsRequired);
+            sbufWriteU8(dst, capacity.motorsAvailable);
+            sbufWriteU8(dst, capacity.servosRequired);
+            sbufWriteU8(dst, capacity.servosAvailable);
+            sbufWriteU8(dst, capacity.servoCapacity);
+            *ret = MSP_RESULT_ACK;
+        }
+        break;
     case MSP2_INAV_TIMER_MOTOR_PROTOCOLS:
     case MSP2_INAV_TIMER_PROTOCOL_CAPABILITIES:
         if (dataSize != 0) {

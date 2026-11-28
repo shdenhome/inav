@@ -44,6 +44,13 @@ prelude = r'''
 #define FEATURE_REVERSIBLE_MOTORS 1
 #define MAX_SUPPORTED_MOTORS 12
 #define MAX_MOTORS 12
+#define MAX_SERVO_RULES 16
+#define MAX_SERVOS 16
+#define SERVO_SBUS_MAX_SERVOS 16
+#define SERVO_TYPE_PWM 0
+#define SERVO_TYPE_SBUS_PWM 2
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define MAX(a,b) ((a)>(b)?(a):(b))
 #define MAX_MIXER_PROFILE_COUNT 2
 #define UNUSED(x) (void)(x)
 #define ARRAYLEN(x) (sizeof(x)/sizeof((x)[0]))
@@ -53,6 +60,13 @@ typedef struct { unsigned outputMode; } timerOverride_t;
 typedef struct { int maxTimMotorCount; int maxTimServoCount; const timerHardware_t *timMotors[32]; } timMotorServoHardware_t;
 typedef struct { unsigned motorPwmProtocol; } motorConfig_t;
 static motorConfig_t config;
+typedef struct {int rate; uint8_t targetChannel;} servoMixer_t;
+static servoMixer_t servoRules[2][16];
+static const servoMixer_t *mixerServoMixersByIndex(unsigned profile) {return servoRules[profile];}
+typedef struct {unsigned servo_protocol;} servoConfig_t;
+static servoConfig_t servoSettings;
+static const servoConfig_t *servoConfig(void) {return &servoSettings;}
+typedef struct {uint8_t motorsRequired,motorsAvailable,servosRequired,servosAvailable,servoCapacity;} pwmOutputCapacity_t;
 static timerOverride_t modes[14];
 static timerHardware_t timerHardware[80];
 static int timerHardwareCount;
@@ -74,6 +88,7 @@ tests = r'''
 static void setup(unsigned global) {
     memset(timerHardware,0,sizeof(timerHardware)); memset(&assignment,0,sizeof(assignment));
     memset(rules,0,sizeof(rules)); for(int i=0;i<5;i++)rules[i%2][i].throttle=1;
+    memset(servoRules,0,sizeof(servoRules)); servoSettings.servo_protocol=SERVO_TYPE_PWM;
     config.motorPwmProtocol=global; reversible=false; timerHardwareCount=5; motorCount=5;
     for(int i=0;i<5;i++) {
         timerHardware[i].tim=i<4?4:7; timerHardware[i].dmaTag=i+1;
@@ -96,6 +111,27 @@ int main(void) {
 #else
     assert(pwmTimerMotorProtocolMask(4)&(1<<PWM_TYPE_STANDARD));
     p[4]=PWM_TYPE_STANDARD; assert(pwmTimerMotorProtocolsValidate(p));
+    // Two allocated servo slots satisfy targets 1..2, even with duplicate rules.
+    assignment.maxTimServoCount=2;
+    servoRules[0][0]=(servoMixer_t){100,1}; servoRules[0][1]=(servoMixer_t){100,2};
+    assert(pwmConfiguredServoCount()==2 && pwmTimerMotorProtocolsValidate(p));
+    pwmOutputCapacity_t capacity; uint8_t proposedModes[14]={0};
+    pwmGetOutputCapacity(&capacity,proposedModes);
+    assert(capacity.motorsRequired==5 && capacity.motorsAvailable==5 && capacity.servosRequired==2 && capacity.servoCapacity==2);
+    servoRules[0][2]=(servoMixer_t){100,2}; assert(pwmTimerMotorProtocolsValidate(p));
+    // Another profile extending the range requires a third output, not just two.
+    servoRules[1][0]=(servoMixer_t){100,3};
+    assert(pwmConfiguredServoCount()==3 && !pwmTimerMotorProtocolsValidate(p));
+    p[4]=255; assert(!pwmTimerMotorProtocolsValidate(p)); // DEFAULT must not bypass capacity checks
+    p[4]=PWM_TYPE_STANDARD;
+    pwmGetOutputCapacity(&capacity,proposedModes); assert(capacity.servosRequired==3 && capacity.servosAvailable==2 && capacity.servoCapacity==2);
+    assignment.maxTimServoCount=3; assert(pwmTimerMotorProtocolsValidate(p));
+    // Gaps reserve intervening channels: targets 1 and 8 require eight slots.
+    servoRules[1][0].targetChannel=8; assert(pwmConfiguredServoCount()==8 && !pwmTimerMotorProtocolsValidate(p));
+    servoSettings.servo_protocol=SERVO_TYPE_SBUS_PWM; assert(pwmTimerMotorProtocolsValidate(p));
+    servoSettings.servo_protocol=3; assert(pwmTimerMotorProtocolsValidate(p));
+    servoSettings.servo_protocol=SERVO_TYPE_PWM; memset(servoRules,0,sizeof(servoRules));
+    assignment.maxTimServoCount=0; assert(pwmConfiguredServoCount()==0 && pwmTimerMotorProtocolsValidate(p));
     config.motorPwmProtocol=254; assert(!pwmTimerMotorProtocolsValidate(p)); config.motorPwmProtocol=PWM_TYPE_STANDARD;
     timerHardwareCount=65; assert(!pwmTimerMotorProtocolsValidate(p)); timerHardwareCount=5;
     p[13]=PWM_TYPE_STANDARD; assert(!pwmTimerMotorProtocolsValidate(p)); p[13]=255;
@@ -125,7 +161,8 @@ int main(void) {
 '''
 unit = '\n'.join([prelude, protocol_enum, properties,
     function('getMotorProtocolProperties'), function('pwmConfiguredMotorCount'), function('motorsUseHardwareTimers'),
-    function('pwmTimerMotorProtocolMask'), function('pwmTimerMotorProtocolsValidate'), tests])
+    function('pwmConfiguredServoCount'), function('servosUseHardwareTimers'), function('pwmServoCapacityValid'),
+    function('pwmGetOutputCapacity'), function('pwmTimerMotorProtocolMask'), function('pwmTimerMotorProtocolsValidate'), tests])
 with tempfile.TemporaryDirectory(prefix='inav-timer-policy-') as tmp:
     src = Path(tmp)/'policy.c'; src.write_text(unit)
     for name,defines in [('dshot',['USE_DSHOT']), ('analog',[]), ('brushed',['BRUSHED_MOTORS']), ('brushed_dshot',['BRUSHED_MOTORS','USE_DSHOT'])]:

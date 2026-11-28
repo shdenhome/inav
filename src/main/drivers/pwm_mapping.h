@@ -109,3 +109,10 @@ void pwmCalculateAssignment(timMotorServoHardware_t *out, const uint8_t *propose
 
 uint16_t pwmTimerMotorProtocolMask(uint8_t timerIndex);
 bool pwmTimerMotorProtocolsValidate(const uint8_t *protocols);
+
+#if !defined(SITL_BUILD) && !defined(RP2350)
+typedef struct {
+    uint8_t motorsRequired, motorsAvailable, servosRequired, servosAvailable, servoCapacity;
+} pwmOutputCapacity_t;
+void pwmGetOutputCapacity(pwmOutputCapacity_t *capacity, const uint8_t *proposedModes);
+#endif

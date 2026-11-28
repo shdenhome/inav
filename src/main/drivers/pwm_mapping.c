@@ -337,21 +337,9 @@ static void pwmAssignOutput(timMotorServoHardware_t *timOutputs, timerHardware_t
     }
 }
 
-static void pwmBuildTimerOutputListForMotorCount(timMotorServoHardware_t *timOutputs, uint8_t motorCount)
+// Both profiles reserve the complete target range, as computeServoCount() does.
+static uint8_t pwmConfiguredServoCount(void)
 {
-    timOutputs->maxTimMotorCount = 0;
-    timOutputs->maxTimServoCount = 0;
-
-    if (!timerHardwareBaseFlagsSaved && timerHardwareCount <= TIMER_HW_MAX) {
-        for (int i = 0; i < timerHardwareCount; i++) timerHardwareBaseFlags[i] = timerHardware[i].usageFlags;
-        timerHardwareBaseFlagsSaved = true;
-    }
-
-    // Count servo outputs needed across all mixer profiles, matching
-    // computeServoCount() / getServoCount() which also walk all profiles.
-    // Using only the active profile would under-count on targets with a second
-    // profile that has more servos, causing the simulation to diverge from
-    // the real pwmInitServos() result.
     uint8_t minServo = 255, maxServo = 0;
     bool anyServo = false;
     for (int j = 0; j < MAX_MIXER_PROFILE_COUNT; j++) {
@@ -363,7 +351,21 @@ static void pwmBuildTimerOutputListForMotorCount(timMotorServoHardware_t *timOut
             anyServo = true;
         }
     }
-    uint8_t servoCount = anyServo ? (uint8_t)(1 + maxServo - minServo) : 0;
+    return anyServo ? (uint8_t)(1 + maxServo - minServo) : 0;
+
+}
+
+static void pwmBuildTimerOutputListForMotorCount(timMotorServoHardware_t *timOutputs, uint8_t motorCount)
+{
+    timOutputs->maxTimMotorCount = 0;
+    timOutputs->maxTimServoCount = 0;
+
+    if (!timerHardwareBaseFlagsSaved && timerHardwareCount <= TIMER_HW_MAX) {
+        for (int i = 0; i < timerHardwareCount; i++) timerHardwareBaseFlags[i] = timerHardware[i].usageFlags;
+        timerHardwareBaseFlagsSaved = true;
+    }
+
+    const uint8_t servoCount = pwmConfiguredServoCount();
 
     // Apply all timerOverrides upfront so flag state is stable for both passes
     bool beeperClaimed[HARDWARE_TIMER_DEFINITION_COUNT] = { false };
@@ -461,6 +463,15 @@ static bool servosUseHardwareTimers(void)
         servoConfig()->servo_protocol == SERVO_TYPE_SBUS_PWM;
 }
 
+static bool pwmServoCapacityValid(const timMotorServoHardware_t *outputs, unsigned required)
+{
+    if (!servosUseHardwareTimers()) return true;
+    if (required > MAX_SERVOS) return false;
+    unsigned available = outputs->maxTimServoCount;
+    if (servoConfig()->servo_protocol == SERVO_TYPE_SBUS_PWM) available = MAX(available, (unsigned)SERVO_SBUS_MAX_SERVOS);
+    return required <= available;
+}
+
 // Capabilities are conservative: all output pads of a group must support DMA.
 // Dynamic reservations and cross-group collisions are checked by the driver at init.
 uint16_t pwmTimerMotorProtocolMask(uint8_t timerIndex)
@@ -488,6 +499,19 @@ uint16_t pwmTimerMotorProtocolMask(uint8_t timerIndex)
 #endif
 }
 
+void pwmGetOutputCapacity(pwmOutputCapacity_t *capacity, const uint8_t *proposedModes)
+{
+    timMotorServoHardware_t outputs = {0};
+    capacity->motorsRequired = pwmConfiguredMotorCount();
+    capacity->servosRequired = pwmConfiguredServoCount();
+    pwmCalculateAssignmentForMotorCount(&outputs, proposedModes, capacity->motorsRequired);
+    capacity->motorsAvailable = motorsUseHardwareTimers() ? outputs.maxTimMotorCount : capacity->motorsRequired;
+    capacity->servosAvailable = outputs.maxTimServoCount;
+    unsigned limit = servosUseHardwareTimers() ? outputs.maxTimServoCount : MAX_SERVOS;
+    if (servoConfig()->servo_protocol == SERVO_TYPE_SBUS_PWM) limit = MAX(limit, (unsigned)SERVO_SBUS_MAX_SERVOS);
+    capacity->servoCapacity = MIN(limit, (unsigned)MAX_SERVOS);
+}
+
 bool pwmTimerMotorProtocolsValidate(const uint8_t *protocols)
 {
     if (!protocols || timerHardwareCount > TIMER_HW_MAX) return false;
@@ -497,8 +521,9 @@ bool pwmTimerMotorProtocolsValidate(const uint8_t *protocols)
         anyOverride = true;
         if (protocols[i] >= 16 || !(pwmTimerMotorProtocolMask(i) & (1 << protocols[i]))) return false;
     }
-    if (!anyOverride) return true; // exact legacy behavior remains available
-    if (motorConfig()->motorPwmProtocol > PWM_TYPE_SRXL2 || !motorsUseHardwareTimers()) return false; // UART protocol cannot share logical timer outputs
+    // A UART-only legacy configuration does not use per-timer motor routing.
+    if (!motorsUseHardwareTimers()) return !anyOverride;
+    if (motorConfig()->motorPwmProtocol > PWM_TYPE_SRXL2) return false;
 
     const uint8_t motorCount = pwmConfiguredMotorCount();
     if (motorCount > MAX_MOTORS) return false;
@@ -506,7 +531,8 @@ bool pwmTimerMotorProtocolsValidate(const uint8_t *protocols)
     uint8_t modes[HARDWARE_TIMER_DEFINITION_COUNT];
     for (unsigned i = 0; i < HARDWARE_TIMER_DEFINITION_COUNT; i++) modes[i] = timerOverrides(i)->outputMode;
     pwmCalculateAssignmentForMotorCount(&outputs, modes, motorCount);
-    if (motorCount > outputs.maxTimMotorCount) return false;
+    if (motorCount > outputs.maxTimMotorCount || !pwmServoCapacityValid(&outputs, pwmConfiguredServoCount())) return false;
+    if (!anyOverride) return true; // retain uniform legacy protocol support after capacity checks
     int first = -1;
     int dshot = -1;
     bool hasAnalog = false;
@@ -550,6 +576,12 @@ static void pwmInitMotors(timMotorServoHardware_t * timOutputs)
     if (motorCount > MAX_MOTORS) {
         pwmInitError = PWM_INIT_ERROR_TOO_MANY_MOTORS;
         LOG_ERROR(PWM, "Too many motors. Mixer requested %d, max %d", motorCount, MAX_MOTORS);
+        return;
+    }
+
+    // Preserve a precise servo-capacity error before generic protocol validation.
+    if (!pwmServoCapacityValid(timOutputs, getServoCount())) {
+        pwmInitError = PWM_INIT_ERROR_NOT_ENOUGH_SERVO_OUTPUTS;
         return;
     }
 
