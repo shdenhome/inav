@@ -53,7 +53,7 @@ else()
 endif()
 
 
-project(INAV VERSION 10.0.0)
+project(INAV VERSION 10.1.0)
 
 
 enable_language(ASM)
