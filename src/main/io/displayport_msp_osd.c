@@ -47,6 +47,7 @@
 #include "fc/runtime_config.h"
 
 #include "io/osd.h"
+#include "io/serial.h"
 #include "io/displayport_msp.h"
 
 #include "msp/msp_protocol.h"
@@ -580,11 +581,39 @@ static mspResult_e fixDjiBrokenO4ProcessMspCommand(mspPacket_t *cmd, mspPacket_t
 #define fixDjiBrokenO4ProcessMspCommand processMspCommand
 #endif
 
+#ifdef USE_DJI_HD_OSD
+static mspResult_e mspOsdProcessDjiStatus(mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *postProcess)
+{
+    uint8_t *payload = sbufPtr(&reply->buf);
+    const mspResult_e result = fixDjiBrokenO4ProcessMspCommand(cmd, reply, postProcess);
+
+    // Both wire formats put the mode mask after three uint16 fields.
+    // ARM is bit zero in the DJI mask and the first published INAV box.
+    const size_t modeOffset = 3 * sizeof(uint16_t);
+    if (result == MSP_RESULT_ACK && (cmd->cmd == DJI_MSP_STATUS || cmd->cmd == DJI_MSP_STATUS_EX) &&
+        sbufPtr(&reply->buf) > payload + modeOffset && djiOsdDisarmDelayActive()) {
+        const serialPortConfig_t *config = serialFindPortConfiguration(mspPort.port->identifier);
+        // Enabling the delay opts in the exclusive DisplayPort UART for DJI.
+        if (config && config->functionMask == FUNCTION_MSP_OSD) {
+            payload[modeOffset] |= 1;
+        }
+    }
+
+    return result;
+}
+#else
+#define mspOsdProcessDjiStatus fixDjiBrokenO4ProcessMspCommand
+#endif
+
 void mspOsdSerialProcess(mspProcessCommandFnPtr mspProcessCommandFn)
 {
+#ifdef USE_DJI_HD_OSD
+    // Expire even when there are no requests, including after clock wrap.
+    djiOsdDisarmDelayActive();
+#endif
     if (mspPort.port) {
         mspProcessCommand = mspProcessCommandFn;
-        mspSerialProcessOnePort(&mspPort, MSP_SKIP_NON_MSP_DATA, fixDjiBrokenO4ProcessMspCommand);
+        mspSerialProcessOnePort(&mspPort, MSP_SKIP_NON_MSP_DATA, mspOsdProcessDjiStatus);
     }
 }
 

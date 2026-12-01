@@ -116,6 +116,31 @@
  * but reuse the packet decoder to minimize code duplication
  */
 
+PG_REGISTER_WITH_RESET_TEMPLATE(djiDisarmConfig_t, djiDisarmConfig, PG_DJI_DISARM_CONFIG, 0);
+PG_RESET_TEMPLATE(djiDisarmConfig_t, djiDisarmConfig,
+    .delay = SETTING_OSD_DJI_DISARM_DELAY_DEFAULT,
+);
+
+static timeUs_t djiDisarmStart;
+static uint32_t djiDisarmDuration;
+
+void djiOsdOnDisarm(timeUs_t disarmTime)
+{
+    djiDisarmStart = disarmTime;
+    djiDisarmDuration = djiDisarmConfig()->delay * USECS_PER_SEC;
+}
+
+bool djiOsdDisarmDelayActive(void)
+{
+    // Reduce to 32 bits: on SysTick targets even 64-bit micros() wraps when
+    // the 32-bit millisecond counter wraps. Retire the interval without requests.
+    if (djiDisarmDuration && (ARMING_FLAG(ARMED) || !djiDisarmConfig()->delay ||
+        (uint32_t)(micros() - djiDisarmStart) >= djiDisarmDuration)) {
+        djiDisarmDuration = 0;
+    }
+    return djiDisarmDuration != 0;
+}
+
 PG_REGISTER_WITH_RESET_TEMPLATE(djiOsdConfig_t, djiOsdConfig, PG_DJI_OSD_CONFIG, 3);
 PG_RESET_TEMPLATE(djiOsdConfig_t, djiOsdConfig,
     .use_name_for_messages  = SETTING_DJI_USE_NAME_FOR_MESSAGES_DEFAULT,

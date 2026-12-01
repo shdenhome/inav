@@ -29,6 +29,7 @@
 #include "msp/msp.h"
 #include "msp/msp_serial.h"
 
+#include "common/time.h"
 #include "config/parameter_group.h"
 #include "fc/rc_modes.h"
 
@@ -101,8 +102,16 @@ typedef struct djiOsdConfig_s {
 
 PG_DECLARE(djiOsdConfig_t, djiOsdConfig);
 
+typedef struct djiDisarmConfig_s {
+    uint8_t delay;
+} djiDisarmConfig_t;
+
+PG_DECLARE(djiDisarmConfig_t, djiDisarmConfig);
+
 void djiOsdSerialInit(void);
 void djiOsdSerialProcess(void);
+void djiOsdOnDisarm(timeUs_t disarmTime);
+bool djiOsdDisarmDelayActive(void);
 
 uint32_t djiPackArmingDisabledFlags(void);
 void djiPackBoxModeBitmask(boxBitmask_t * flightModeBitmask);
