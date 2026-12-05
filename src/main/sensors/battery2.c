@@ -10,6 +10,9 @@
 #include <stdint.h>
 
 #include "platform.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "drivers/i2c_device_catalog.h"
+#endif
 
 #include "common/filter.h"
 #include "common/maths.h"
@@ -74,12 +77,47 @@ static ina2xxDev_t battery2Ina;
 
 static bool battery2DetectSensor(void)
 {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const i2cDeviceAddressDependencies_t *boot = i2cDeviceAddressBootDependencies();
+    return boot && boot->ina2xxEnabled && i2cDeviceAddressHasBootSnapshot()
+        && ina2xxInit(&battery2Ina, BATTERY2_I2C_BUS, boot->ina2xxAddress, 0);
+#else
     return ina2xxInit(&battery2Ina, BATTERY2_I2C_BUS, battery2Config()->currentI2cAddress, 0);
+#endif
 }
 #endif
 
+static const battery2Config_t *battery2MeasurementCalibration(void)
+{
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    static battery2Config_t calibration;
+    static bool captured;
+    const battery2Config_t *live = battery2Config();
+    if (!captured) { calibration = *live; captured = true; }
+    const i2cDeviceAddressDependencies_t *boot = i2cDeviceAddressBootDependencies();
+    if (i2cDeviceAddressHasBootSnapshot()) {
+        if (live->voltageSensor == boot->battery2VoltageSensor && live->voltageEnabled == boot->battery2VoltageEnabled &&
+            (live->voltageSensor != BATTERY2_SENSOR_I2C || live->currentI2cAddress == boot->ina2xxAddress) &&
+            (live->voltageSensor != BATTERY2_SENSOR_CAN || live->canBatteryId == boot->battery2CanBatteryId)) {
+            calibration.voltageScale = live->voltageScale;
+            calibration.voltageOffset = live->voltageOffset;
+        }
+        if (live->currentSensor == boot->battery2CurrentSensor && live->currentEnabled == boot->battery2CurrentEnabled &&
+            (live->currentSensor != BATTERY2_SENSOR_I2C || live->currentI2cAddress == boot->ina2xxAddress) &&
+            (live->currentSensor != BATTERY2_SENSOR_CAN || live->canBatteryId == boot->battery2CanBatteryId)) {
+            calibration.currentScale = live->currentScale;
+            calibration.currentOffset = live->currentOffset;
+        }
+    }
+    return &calibration;
+#else
+    return battery2Config();
+#endif
+}
+
 void battery2Init(void)
 {
+    battery2MeasurementCalibration();
     battery2Voltage = 0;
     pt1FilterSetCutoff(&battery2VoltageFilter, BATTERY2_VOLTAGE_LPF_FREQ);
     pt1FilterReset(&battery2VoltageFilter, 0);
@@ -98,8 +136,13 @@ void battery2Init(void)
     // type change are selected by Configurator, never inferred from scale values.
 
 #if defined(USE_BATTERY2_INA2XX)
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const i2cDeviceAddressDependencies_t *boot = i2cDeviceAddressBootDependencies();
+    if (boot && boot->ina2xxEnabled) {
+#else
     if ((battery2Config()->voltageEnabled && battery2Config()->voltageSensor == BATTERY2_SENSOR_I2C)
         || (battery2Config()->currentEnabled && battery2Config()->currentSensor == BATTERY2_SENSOR_I2C)) {
+#endif
         battery2DetectSensor();
     }
 #endif
@@ -108,7 +151,12 @@ void battery2Init(void)
 void battery2ReceiveCanInfo(uint8_t batteryId, uint16_t voltage, int16_t amperage)
 {
 #if defined(USE_DRONECAN)
-    if (batteryId == battery2Config()->canBatteryId) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const uint8_t configuredId = i2cDeviceAddressBootDependencies()->battery2CanBatteryId;
+#else
+    const uint8_t configuredId = battery2Config()->canBatteryId;
+#endif
+    if (batteryId == configuredId) {
         battery2CanVoltage = voltage;
         battery2CanAmperage = amperage;
         battery2CanLastUpdateMs = millis();
@@ -123,20 +171,20 @@ void battery2ReceiveCanInfo(uint8_t batteryId, uint16_t voltage, int16_t amperag
 
 static uint16_t battery2ApplyVoltageCalibration(uint16_t rawVoltage)
 {
-    const int32_t calibrated = ((int32_t)rawVoltage * battery2Config()->voltageScale / 1000)
-        + battery2Config()->voltageOffset;
+    const int32_t calibrated = ((int32_t)rawVoltage * battery2MeasurementCalibration()->voltageScale / 1000)
+        + battery2MeasurementCalibration()->voltageOffset;
     return (uint16_t)constrain(calibrated, 0, UINT16_MAX);
 }
 
 static uint16_t battery2ApplyVoltageOffset(uint16_t rawVoltage)
 {
-    return (uint16_t)constrain((int32_t)rawVoltage + battery2Config()->voltageOffset, 0, UINT16_MAX);
+    return (uint16_t)constrain((int32_t)rawVoltage + battery2MeasurementCalibration()->voltageOffset, 0, UINT16_MAX);
 }
 
 static int16_t battery2ApplyCurrentCalibration(int32_t shuntMicroVolts)
 {
-    const int32_t calibrated = (shuntMicroVolts - (int32_t)battery2Config()->currentOffset * 1000)
-        / MAX(1, battery2Config()->currentScale);
+    const int32_t calibrated = (shuntMicroVolts - (int32_t)battery2MeasurementCalibration()->currentOffset * 1000)
+        / MAX(1, battery2MeasurementCalibration()->currentScale);
     return (int16_t)constrain(calibrated, INT16_MIN, INT16_MAX);
 }
 
@@ -221,9 +269,22 @@ void battery2Update(timeUs_t timeDelta)
     const timeUs_t sampleTime = battery2PollElapsed;
     battery2PollElapsed = 0;
 
+    // Keep source routing fixed until reboot. Calibration and thresholds remain live.
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const i2cDeviceAddressDependencies_t *boot = i2cDeviceAddressBootDependencies();
+    const bool voltageEnabled = boot->battery2VoltageEnabled;
+    const bool currentEnabled = boot->battery2CurrentEnabled;
+    const uint8_t voltageSensor = boot->battery2VoltageSensor;
+    const uint8_t currentSensor = boot->battery2CurrentSensor;
+#else
     const battery2Config_t *config = battery2Config();
-    bool voltageAvailable = !config->voltageEnabled;
-    bool currentAvailable = !config->currentEnabled;
+    const bool voltageEnabled = config->voltageEnabled;
+    const bool currentEnabled = config->currentEnabled;
+    const uint8_t voltageSensor = config->voltageSensor;
+    const uint8_t currentSensor = config->currentSensor;
+#endif
+    bool voltageAvailable = !voltageEnabled;
+    bool currentAvailable = !currentEnabled;
     uint16_t voltage = 0;
     int16_t amperage = 0;
     bool voltageIsCan = false;
@@ -235,12 +296,12 @@ void battery2Update(timeUs_t timeDelta)
     if (battery2Ina.busDev) {
         uint16_t rawVoltage;
         int32_t rawShuntVoltage;
-        if (config->voltageEnabled && config->voltageSensor == BATTERY2_SENSOR_I2C
+        if (voltageEnabled && voltageSensor == BATTERY2_SENSOR_I2C
             && ina2xxReadBusVoltage(&battery2Ina, &rawVoltage)) {
             voltage = rawVoltage;
             voltageAvailable = true;
         }
-        if (config->currentEnabled && config->currentSensor == BATTERY2_SENSOR_I2C
+        if (currentEnabled && currentSensor == BATTERY2_SENSOR_I2C
             && ina2xxReadShuntVoltage(&battery2Ina, &rawShuntVoltage)) {
             amperage = battery2ApplyCurrentCalibration(rawShuntVoltage);
             currentAvailable = true;
@@ -249,15 +310,15 @@ void battery2Update(timeUs_t timeDelta)
 #endif
 
 #if defined(USE_BATTERY2_ADC)
-    if (config->voltageEnabled && config->voltageSensor == BATTERY2_SENSOR_ADC
+    if (voltageEnabled && voltageSensor == BATTERY2_SENSOR_ADC
         && adcIsFunctionAssigned(ADC_BATTERY2)) {
         const uint16_t raw = adcGetChannel(ADC_BATTERY2);
-        const uint64_t centivolts = ((uint64_t)raw * config->voltageScale * BATTERY2_ADC_VREF_MV) / (0xFFFu * 1000u);
+        const uint64_t centivolts = ((uint64_t)raw * battery2MeasurementCalibration()->voltageScale * BATTERY2_ADC_VREF_MV) / (0xFFFu * 1000u);
         voltage = centivolts > UINT16_MAX ? UINT16_MAX : (uint16_t)centivolts;
         voltageAvailable = true;
         voltageIsAdc = true;
     }
-    if (config->currentEnabled && config->currentSensor == BATTERY2_SENSOR_ADC
+    if (currentEnabled && currentSensor == BATTERY2_SENSOR_ADC
         && adcIsFunctionAssigned(ADC_CURRENT2)) {
         const uint16_t raw = adcGetChannel(ADC_CURRENT2);
         const int32_t rawMicroVolts = (int32_t)(((uint64_t)raw * BATTERY2_ADC_VREF_MV * 1000u) / 0xFFFu);
@@ -267,20 +328,19 @@ void battery2Update(timeUs_t timeDelta)
 #endif
 
 #if defined(USE_DRONECAN)
-    if (canFresh && config->voltageEnabled && config->voltageSensor == BATTERY2_SENSOR_CAN) {
+    if (canFresh && voltageEnabled && voltageSensor == BATTERY2_SENSOR_CAN) {
         voltage = battery2CanVoltage;
         voltageAvailable = true;
         voltageIsCan = true;
     }
-    if (canFresh && config->currentEnabled && config->currentSensor == BATTERY2_SENSOR_CAN) {
+    if (canFresh && currentEnabled && currentSensor == BATTERY2_SENSOR_CAN) {
         amperage = battery2CanAmperage;
         currentAvailable = true;
     }
 #endif
 
-    battery2Present = (config->voltageEnabled || config->currentEnabled)
-        && voltageAvailable && currentAvailable;
-    if (config->voltageEnabled) {
+    battery2Present = (voltageEnabled || currentEnabled) && voltageAvailable && currentAvailable;
+    if (voltageEnabled) {
         if (voltageAvailable) {
             const uint16_t voltageSample = voltageIsCan ? voltage
                 : voltageIsAdc ? battery2ApplyVoltageOffset(voltage)
@@ -305,8 +365,7 @@ void battery2Update(timeUs_t timeDelta)
         battery2VoltageFilterInitialized = false;
         battery2VoltageFilterElapsed = 0;
     }
-    battery2Amperage = config->currentEnabled && currentAvailable
-        ? amperage : 0;
+    battery2Amperage = currentEnabled && currentAvailable ? amperage : 0;
 
     if (!battery2Present) {
         battery2HasPreviousSample = false;
@@ -321,7 +380,7 @@ void battery2Update(timeUs_t timeDelta)
     }
     battery2HasPreviousSample = true;
     battery2MAhDrawn = battery2MAhAccumulator / BATTERY2_MAH_DIVISOR;
-    if (config->voltageEnabled) {
+    if (voltageEnabled) {
         battery2UpdateVoltageState();
     } else {
         battery2State = BATTERY2_UNAVAILABLE;
@@ -345,8 +404,13 @@ bool isBattery2Present(void)
 
 bool isBattery2PowerAvailable(void)
 {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const i2cDeviceAddressDependencies_t *boot = i2cDeviceAddressBootDependencies();
+    return isBattery2Present() && boot->battery2VoltageEnabled && boot->battery2CurrentEnabled;
+#else
     const battery2Config_t *config = battery2Config();
     return isBattery2Present() && config->voltageEnabled && config->currentEnabled;
+#endif
 }
 
 battery2State_e getBattery2State(void)

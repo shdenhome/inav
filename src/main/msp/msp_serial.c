@@ -38,13 +38,32 @@
 
 #include "msp/msp.h"
 #include "msp/msp_serial.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "msp/msp_i2c_device_addresses.h"
+#include "config/i2c_device_addresses.h"
+#include "drivers/i2c_device_catalog.h"
+#include "fc/config.h"
+#include "fc/fc_msp.h"
+#include "drivers/serial_usb_vcp.h"
+#include "msp/msp_protocol.h"
+static uint32_t serialOwnerCounter;
+static uint32_t serialCurrentOwner;
+uint32_t mspSerialGetCurrentOwner(void) { return serialCurrentOwner; }
+#endif
 
 static mspPort_t mspPorts[MAX_MSP_PORT_COUNT];
 
 
 void resetMspPort(mspPort_t *mspPortToReset, serialPort_t *serialPort)
 {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    mspI2cDeviceOwnerClosed(mspPortToReset->ownerEpoch);
+#endif
     memset(mspPortToReset, 0, sizeof(mspPort_t));
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (serialOwnerCounter != UINT32_MAX) { mspPortToReset->ownerEpoch = ++serialOwnerCounter; }
+    // Counter exhaustion disables new sessions until reboot; never reuse an owner.
+#endif
 
     mspPortToReset->port = serialPort;
 }
@@ -75,6 +94,9 @@ void mspSerialReleasePortIfAllocated(serialPort_t *serialPort)
     for (uint8_t portIndex = 0; portIndex < MAX_MSP_PORT_COUNT; portIndex++) {
         mspPort_t *candidateMspPort = &mspPorts[portIndex];
         if (candidateMspPort->port == serialPort) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            mspI2cDeviceOwnerClosed(candidateMspPort->ownerEpoch);
+#endif
             closeSerialPort(serialPort);
             memset(candidateMspPort, 0, sizeof(mspPort_t));
         }
@@ -471,12 +493,10 @@ static int mspSerialEncode(mspPort_t *msp, mspPacket_t *packet, mspVersion_e msp
         frame.trailerLength);
 }
 
-static mspPostProcessFnPtr mspSerialProcessReceivedCommand(mspPort_t *msp, mspProcessCommandFnPtr mspProcessCommandFn)
+static mspPostProcessFnPtr mspSerialProcessReceivedCommandBuffer(mspPort_t *msp, mspProcessCommandFnPtr mspProcessCommandFn, uint8_t *outBuf, size_t capacity)
 {
-    uint8_t outBuf[MSP_PORT_OUTBUF_SIZE];
-
     mspPacket_t reply = {
-        .buf = { .ptr = outBuf, .end = ARRAYEND(outBuf), },
+        .buf = { .ptr = outBuf, .end = outBuf + capacity, },
         .cmd = -1,
         .flags = 0,
         .result = 0,
@@ -491,7 +511,14 @@ static mspPostProcessFnPtr mspSerialProcessReceivedCommand(mspPort_t *msp, mspPr
     };
 
     mspPostProcessFnPtr mspPostProcessFn = NULL;
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const uint32_t previousOwner = serialCurrentOwner;
+    serialCurrentOwner = msp->mspVersion == MSP_V2_NATIVE ? msp->ownerEpoch : 0;
+#endif
     const mspResult_e status = mspProcessCommandFn(&command, &reply, &mspPostProcessFn);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    serialCurrentOwner = previousOwner;
+#endif
 
     if (status != MSP_RESULT_NO_REPLY) {
         sbufSwitchToReader(&reply.buf, outBufHead); // change streambuf direction
@@ -500,6 +527,12 @@ static mspPostProcessFnPtr mspSerialProcessReceivedCommand(mspPort_t *msp, mspPr
 
     msp->c_state = MSP_IDLE;
     return mspPostProcessFn;
+}
+
+static mspPostProcessFnPtr mspSerialProcessReceivedCommand(mspPort_t *msp, mspProcessCommandFnPtr process)
+{
+    uint8_t outBuf[MSP_PORT_OUTBUF_SIZE];
+    return mspSerialProcessReceivedCommandBuffer(msp, process, outBuf, sizeof(outBuf));
 }
 
 mspResult_e mspSerialProcessCommand(mspPort_t *msp, mspProcessCommandFnPtr mspProcessCommandFn, mspPacket_t *reply, mspPostProcessFnPtr *mspPostProcessFn)
@@ -511,7 +544,14 @@ mspResult_e mspSerialProcessCommand(mspPort_t *msp, mspProcessCommandFnPtr mspPr
         .result = 0,
     };
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const uint32_t previousOwner = serialCurrentOwner;
+    serialCurrentOwner = 0;
+#endif
     const mspResult_e status = mspProcessCommandFn(&command, reply, mspPostProcessFn);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    serialCurrentOwner = previousOwner;
+#endif
     msp->c_state = MSP_IDLE;
     return status;
 }
@@ -535,6 +575,9 @@ static void mspProcessPendingRequest(mspPort_t * mspPort)
         case MSP_PENDING_CLI:
             if (!cliMode) {
                 // When we enter CLI mode - disable this MSP port. Don't care about preserving the port since CLI can only be exited via reboot
+#ifdef USE_I2C_DEVICE_ADDRESSES
+                mspI2cDeviceOwnerClosed(mspPort->ownerEpoch);
+#endif
                 cliEnter(mspPort->port);
                 mspPort->port = NULL;
             }
@@ -545,9 +588,40 @@ static void mspProcessPendingRequest(mspPort_t * mspPort)
     }
 }
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+static void mspSerialWaitForUsbReply(serialPort_t *port)
+{
+    const uint32_t started = millis();
+    while (serialIsConnected(port) && !usbVcpIsTransmitIdle() && (uint32_t)(millis() - started) < 100) { }
+}
+
+static bool mspSerialConnectionReady(mspPort_t *port)
+{
+    const uint32_t epoch = port->port->identifier == SERIAL_PORT_USB_VCP ? usbVcpConnectionEpoch() : 1;
+    if (!epoch || !serialIsConnected(port->port)) {
+        if (port->connectionObserved) { mspI2cDeviceOwnerClosed(port->ownerEpoch); }
+        port->connectionObserved = false;
+        port->c_state = MSP_IDLE;
+        port->pendingRequest = MSP_PENDING_NONE;
+        return false;
+    }
+    if (!port->connectionObserved || port->driverConnectionEpoch != epoch) {
+        if (port->driverConnectionEpoch && port->port->identifier == SERIAL_PORT_USB_VCP) { usbVcpDiscardInput(); }
+        serialPort_t *serial = port->port;
+        resetMspPort(port, serial);
+        port->connectionObserved = true;
+        port->driverConnectionEpoch = epoch;
+    }
+    return true;
+}
+#endif
+
 void mspSerialProcessOnePort(mspPort_t * const mspPort, mspEvaluateNonMspData_e evaluateNonMspData, mspProcessCommandFnPtr mspProcessCommandFn)
 {
     mspPostProcessFnPtr mspPostProcessFn = NULL;
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (!mspSerialConnectionReady(mspPort)) { return; }
+#endif
 
     if (serialRxBytesWaiting(mspPort->port)) {
         // There are bytes incoming - abort pending request
@@ -565,13 +639,21 @@ void mspSerialProcessOnePort(mspPort_t * const mspPort, mspEvaluateNonMspData_e 
             }
 
             if (mspPort->c_state == MSP_COMMAND_RECEIVED) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+                if (!mspSerialConnectionReady(mspPort) || mspPort->c_state != MSP_COMMAND_RECEIVED) { break; }
+#endif
                 mspPostProcessFn = mspSerialProcessReceivedCommand(mspPort, mspProcessCommandFn);
                 break; // process one command at a time so as not to block.
             }
         }
 
         if (mspPostProcessFn) {
-            waitForSerialPortToFinishTransmitting(mspPort->port);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            if (mspPort->port->identifier == SERIAL_PORT_USB_VCP && mspPort->cmdMSP == MSP_REBOOT) {
+                mspSerialWaitForUsbReply(mspPort->port);
+            } else
+#endif
+            { waitForSerialPortToFinishTransmitting(mspPort->port); }
             mspPostProcessFn(mspPort->port);
         }
     }
@@ -658,3 +740,95 @@ mspPort_t * mspSerialPortFind(const serialPort_t *serialPort)
     }
     return NULL;
 }
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+static bool recoveryCli;
+static char recoveryLine[96];
+static unsigned recoveryLength;
+static bool recoveryOverflow;
+static void recoveryReboot(serialPort_t *port)
+{
+    mspSerialWaitForUsbReply(port);
+    systemReset();
+}
+void mspSerialInitRecovery(void)
+{
+    memset(mspPorts, 0, sizeof(mspPorts));
+    serialPort_t *port = openSerialPort(SERIAL_PORT_USB_VCP, FUNCTION_MSP, NULL, NULL,
+        115200, MODE_RXTX, SERIAL_NOT_INVERTED);
+    if (port) { resetMspPort(&mspPorts[0], port); }
+}
+static void recoveryCommand(serialPort_t *port)
+{
+    recoveryLine[recoveryLength] = 0;
+    if (recoveryOverflow) { serialPrint(port, "ERROR: line too long\r\n"); }
+    else if (!strcmp(recoveryLine, "reboot")) { recoveryReboot(port); }
+    else if (!strcmp(recoveryLine, "help")) {
+        serialPrint(port, "help | status | i2c_device list | i2c_device recover | reboot\r\n");
+    } else if (!strcmp(recoveryLine, "status") || !strcmp(recoveryLine, "i2c_device list")) {
+        char output[128];
+        const i2cDeviceAddressState_t *s = i2cDeviceAddressState();
+        snprintf(output, sizeof(output), "I2C quarantine reason=%u generation=%lu persisted=%lu recovery=%u reboot=%u\r\n",
+            s->reason, (unsigned long)s->configGeneration, (unsigned long)s->persistedGeneration,
+            s->recoveryPrepared, s->rebootRequired);
+        serialPrint(port, output);
+    } else if (!strcmp(recoveryLine, "i2c_device recover")) {
+        i2cDeviceAddressDependencies_t d;
+        i2cDeviceAddressError_t error;
+        i2cRegistryGetDependencies(&d);
+        mspI2cDeviceSessionReset();
+        if (i2cDeviceAddressRecover(&d, false, i2cDeviceAddressState()->configGeneration, &error) && writeI2cRecoveryEEPROM()) {
+            serialPrint(port, "Recovery persisted and verified; reboot required.\r\n");
+        } else { serialPrint(port, "ERROR: recovery not verified; quarantine remains.\r\n"); }
+    } else if (recoveryLength) { serialPrint(port, "ERROR: command unavailable in recovery.\r\n"); }
+    recoveryLength = 0; recoveryOverflow = false;
+    serialPrint(port, "# ");
+}
+void mspSerialRecoveryProcess(void)
+{
+    i2cRegistryService();
+    mspPort_t *msp = &mspPorts[0];
+    if (!msp->port) { return; }
+    const uint32_t previousOwner = msp->ownerEpoch;
+    if (!mspSerialConnectionReady(msp)) {
+        recoveryCli = false; recoveryLength = 0; recoveryOverflow = false;
+        return;
+    }
+    if (previousOwner != msp->ownerEpoch) {
+        recoveryCli = false; recoveryLength = 0; recoveryOverflow = false;
+    }
+    // Bounded service never enters the scheduler, normal CLI, or motor service callbacks.
+    for (unsigned budget = 0; budget < 64 && serialRxBytesWaiting(msp->port); budget++) {
+        const uint8_t c = serialRead(msp->port);
+        if (recoveryCli) {
+            const uint32_t lineOwner = msp->ownerEpoch;
+            if (!mspSerialConnectionReady(msp) || lineOwner != msp->ownerEpoch) {
+                recoveryCli = false; recoveryLength = 0; recoveryOverflow = false; break;
+            }
+            if (c == 4) {
+                if (!recoveryLength && !recoveryOverflow) { recoveryReboot(msp->port); }
+                recoveryLength = 0; recoveryOverflow = false;
+            } else if (c == '\r' || c == '\n') { recoveryCommand(msp->port); }
+            else if (c == 8 || c == 127) { if (recoveryLength) { recoveryLength--; } }
+            else if (c >= 32 && c < 127) {
+                if (recoveryLength < sizeof(recoveryLine) - 1) { recoveryLine[recoveryLength++] = c; }
+                else { recoveryOverflow = true; }
+            }
+        } else if (msp->c_state == MSP_IDLE && c == '#') {
+            recoveryCli = true; serialPrint(msp->port, "\r\nI2C recovery; type help\r\n# ");
+        } else {
+            mspSerialProcessReceivedData(msp, c);
+            if (msp->c_state == MSP_COMMAND_RECEIVED) {
+                if (!mspSerialConnectionReady(msp) || msp->c_state != MSP_COMMAND_RECEIVED) {
+                    recoveryCli = false; recoveryLength = 0; recoveryOverflow = false; break;
+                }
+                static uint8_t recoveryReply[176];
+                mspPostProcessFnPtr post = mspSerialProcessReceivedCommandBuffer(msp, mspFcProcessRecoveryCommand,
+                    recoveryReply, sizeof(recoveryReply));
+                if (post) { recoveryReboot(msp->port); }
+                break;
+            }
+        }
+    }
+}
+#endif

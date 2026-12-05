@@ -139,6 +139,7 @@ bool vcm5883Detect(magDev_t * mag)
     mag->init = vcm5883Init;
     mag->read = vcm5883Read;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 

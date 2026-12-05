@@ -81,6 +81,10 @@ extern USBD_CDC_ItfTypeDef  USBD_CDC_fops;
 
 uint32_t CDC_Send_DATA(const uint8_t *ptrBuffer, uint32_t sendLength);
 uint32_t CDC_Send_FreeBytes(void);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+uint8_t CDC_TransmitIdle(void);
+void CDC_DiscardReceivedData(void);
+#endif
 uint32_t CDC_Receive_DATA(uint8_t* recvBuf, uint32_t len);
 uint32_t CDC_Receive_BytesAvailable(void);
 uint8_t usbIsConfigured(void);

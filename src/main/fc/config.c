@@ -50,6 +50,15 @@
 #include "sensors/battery.h"
 #include "sensors/boardalignment.h"
 #include "sensors/rangefinder.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "config/i2c_device_addresses.h"
+#include "drivers/i2c_device_catalog.h"
+#include "sensors/barometer.h"
+#include "sensors/opflow.h"
+#include "sensors/pitotmeter.h"
+#include "sensors/multi_sensor.h"
+#include "sensors/multi_mag.h"
+#endif
 
 #include "io/beeper.h"
 #include "io/serial.h"
@@ -68,6 +77,7 @@
 
 #include "fc/config.h"
 #include "fc/control_profile.h"
+#include "fc/i2c_legacy_config.h"
 #include "fc/rc_adjustments.h"
 #include "fc/rc_controls.h"
 #include "fc/rc_curves.h"
@@ -390,13 +400,29 @@ void readEEPROM(void)
 {
     // Sanity check, read flash
     if (!loadEEPROM()) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        // Controlled auto-write may fail. Keep safe RAM defaults and service recovery.
+        if (!i2cDeviceAddressIsRecoveryRequired()) {
+            failureMode(FAILURE_INVALID_EEPROM_CONTENTS);
+        }
+#else
         failureMode(FAILURE_INVALID_EEPROM_CONTENTS);
+#endif
     }
 
     setConfigProfile(getConfigProfile());
     setConfigBatteryProfile(getConfigBatteryProfile());
     setConfigMixerProfile(getConfigMixerProfile());
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    i2cDeviceAddressDependencies_t dependencies;
+    i2cRegistryGetDependencies(&dependencies);
+    i2cDeviceAddressBootLoad(getI2CAddressBootInspection(), &dependencies);
+    if (i2cDeviceAddressIsRecoveryRequired()) {
+        return;
+    }
+    i2cAddressConfirmBootFlash();
+#endif
     validateAndFixConfig();
     activateConfig();
 }
@@ -404,7 +430,10 @@ void readEEPROM(void)
 void processSaveConfigAndNotify(void)
 {
     suspendRxSignal();
-    writeEEPROM();
+    if (!writeEEPROM()) {
+        resumeRxSignal();
+        return;
+    }
     readEEPROM();
     resumeRxSignal();
     beeper(BEEPER_ACTION_SUCCESS);
@@ -413,10 +442,24 @@ void processSaveConfigAndNotify(void)
 #endif
 }
 
-void writeEEPROM(void)
+#ifdef USE_I2C_DEVICE_ADDRESSES
+static bool i2cRegistryValidateCurrentConfig(void);
+#endif
+
+bool writeEEPROM(void)
 {
-    writeConfigToEEPROM();
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (!i2cRegistryValidateCurrentConfig()) { return false; }
+#endif
+    return writeConfigToEEPROM();
 }
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+bool writeI2cRecoveryEEPROM(void)
+{
+    return i2cRegistryValidateCurrentConfig() && writeConfigToEEPROMForI2cRecovery();
+}
+#endif
 
 void resetEEPROM(void)
 {
@@ -425,12 +468,22 @@ void resetEEPROM(void)
 
 void ensureEEPROMContainsValidData(void)
 {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (getI2CAddressBootInspection()->globalValid) {
+        return;
+    }
+#else
     if (isEEPROMContentValid()) {
         return;
     }
+#endif
     resetEEPROM();
     suspendRxSignal();
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    writeConfigToEEPROMControlled();
+#else
     writeEEPROM();
+#endif
     resumeRxSignal();
 }
 
@@ -460,6 +513,9 @@ void saveConfig(void)
 
 void processDelayedSave(void)
 {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (i2cDeviceAddressRuntimeResetPending()) { saveState = SAVESTATE_NONE; return; }
+#endif
     if (saveState == SAVESTATE_SAVEANDNOTIFY) {
         processSaveConfigAndNotify();
         saveState = SAVESTATE_NONE;
@@ -495,16 +551,20 @@ bool setConfigProfile(uint8_t profileIndex)
     return ret;
 }
 
-void setConfigProfileAndWriteEEPROM(uint8_t profileIndex)
+bool setConfigProfileAndWriteEEPROM(uint8_t profileIndex)
 {
+    const uint8_t previous = getConfigProfile();
     if (setConfigProfile(profileIndex)) {
         // profile has changed, so ensure current values saved before new profile is loaded
         suspendRxSignal();
-        writeEEPROM();
-        readEEPROM();
+        const bool saved = writeEEPROM();
+        if (saved) { readEEPROM(); }
+        else { setConfigProfile(previous); }
         resumeRxSignal();
+        if (!saved) { return false; }
     }
     beeperConfirmationBeeps(profileIndex + 1);
+    return true;
 }
 
 uint8_t getConfigBatteryProfile(void)
@@ -526,16 +586,21 @@ bool setConfigBatteryProfile(uint8_t profileIndex)
     return ret;
 }
 
-void setConfigBatteryProfileAndWriteEEPROM(uint8_t profileIndex)
+bool setConfigBatteryProfileAndWriteEEPROM(uint8_t profileIndex)
 {
+    const uint8_t previous = getConfigBatteryProfile();
+    const uint8_t previousControl = getConfigProfile();
     if (setConfigBatteryProfile(profileIndex)) {
         // profile has changed, so ensure current values saved before new profile is loaded
         suspendRxSignal();
-        writeEEPROM();
-        readEEPROM();
+        const bool saved = writeEEPROM();
+        if (saved) { readEEPROM(); }
+        else { setConfigBatteryProfile(previous); setConfigProfile(previousControl); }
         resumeRxSignal();
+        if (!saved) { return false; }
     }
     beeperConfirmationBeeps(profileIndex + 1);
+    return true;
 }
 
 uint8_t getConfigMixerProfile(void)
@@ -556,16 +621,20 @@ bool setConfigMixerProfile(uint8_t profileIndex)
     return ret;
 }
 
-void setConfigMixerProfileAndWriteEEPROM(uint8_t profileIndex)
+bool setConfigMixerProfileAndWriteEEPROM(uint8_t profileIndex)
 {
+    const uint8_t previous = getConfigMixerProfile();
     if (setConfigMixerProfile(profileIndex)) {
         // profile has changed, so ensure current values saved before new profile is loaded
         suspendRxSignal();
-        writeEEPROM();
-        readEEPROM();
+        const bool saved = writeEEPROM();
+        if (saved) { readEEPROM(); }
+        else { setConfigMixerProfile(previous); }
         resumeRxSignal();
+        if (!saved) { return false; }
     }
     beeperConfirmationBeeps(profileIndex + 1);
+    return true;
 }
 
 void setGyroCalibration(float getGyroZero[XYZ_AXIS_COUNT])
@@ -619,3 +688,286 @@ void setPreferredBeeperOffMask(uint32_t mask)
 {
     beeperConfigMutable()->preferred_beeper_off_flags = mask;
 }
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+/* Stable selections mirror the audited physical manifest, never native enum ordinals. */
+static void legacyDependencies(const i2cLegacyConfigEdit_t *edit, i2cDeviceAddressDependencies_t *d)
+{
+    memset(d, 0, sizeof(*d));
+    d->targetVerified = true;
+    d->reservationsComplete = true;
+    d->bmp280AdapterApproved = true;
+    switch (edit->barometer) {
+    case BARO_NONE: case BARO_MSP: case BARO_CRSF: case BARO_FAKE: d->barometer = I2C_DEVICE_SELECTION_NONE; break;
+    case BARO_AUTODETECT: d->barometer = I2C_DEVICE_SELECTION_AUTO; break;
+    case BARO_BMP280: d->barometer = 0x0102; break;
+    case BARO_SPL06: d->barometer = 0x0104; break;
+    case BARO_MS5611: d->barometer = 0x0106; break;
+    case BARO_DPS310: d->barometer = 0x0107; break;
+    default: d->unresolvedBusMask |= 1u << 2; break;
+    }
+    switch (edit->compass) {
+    case MAG_NONE: case MAG_MSP: case MAG_FAKE: d->magnetometer = I2C_DEVICE_SELECTION_NONE; break;
+    case MAG_AUTODETECT: d->magnetometer = I2C_DEVICE_SELECTION_AUTO; break;
+    case MAG_HMC5883: d->magnetometer = 0x0201; break;
+    case MAG_QMC5883: d->magnetometer = 0x0202; break;
+    case MAG_QMC5883P: d->magnetometer = 0x0203; break;
+    case MAG_AK8963: d->magnetometer = 0x0204; break;
+    case MAG_AK8975: d->magnetometer = 0x0205; break;
+    case MAG_MAG3110: d->magnetometer = 0x0206; break;
+    case MAG_IST8310: d->magnetometer = 0x0208; break;
+    case MAG_RM3100: d->magnetometer = I2C_DEVICE_SELECTION_NONE; break; // SPI-only on this target.
+    case MAG_IST8308: d->magnetometer = 0x0209; break;
+    case MAG_LIS3MDL: d->magnetometer = 0x0207; break;
+    case MAG_MLX90393: d->magnetometer = 0x020b; break;
+    case MAG_VCM5883: d->magnetometer = 0x020a; break;
+    case MAG_LIS2MDL: d->magnetometer = 0x020c; break;
+    default: d->unresolvedBusMask |= 1u << 1; break;
+    }
+    switch (edit->pitot) {
+    case PITOT_NONE: case PITOT_ADC: case PITOT_VIRTUAL: case PITOT_FAKE: case PITOT_MSP: d->pitot = I2C_DEVICE_SELECTION_NONE; break;
+    case PITOT_AUTODETECT: d->pitot = I2C_DEVICE_SELECTION_AUTO; break;
+    case PITOT_MS4525: d->pitot = 0x0301; break;
+    case PITOT_DLVR: d->pitot = 0x0302; break;
+    case PITOT_MS5525: d->pitot = 0x0303; break;
+    default: d->unresolvedBusMask |= 1u << 2; break;
+    }
+    switch (edit->rangefinder) {
+    case RANGEFINDER_VL53L0X: d->rangefinder = 0x0402; break;
+    case RANGEFINDER_VL53L1X: d->rangefinder = 0x0403; break;
+    case RANGEFINDER_US42: d->rangefinder = 0x0404; break;
+    case RANGEFINDER_TOF10102I2C: d->rangefinder = 0x0406; break;
+    case RANGEFINDER_TERARANGER_EVO: d->rangefinder = 0x0405; break;
+    case RANGEFINDER_SRF10: d->unresolvedBusMask |= 1u << 1; break;
+    default: d->rangefinder = I2C_DEVICE_SELECTION_NONE; break;
+    }
+#ifdef USE_MULTI_SENSOR
+    d->multiBaro = edit->multiBaro;
+#endif
+#ifdef USE_MULTI_MAG
+    d->multiMag = edit->multiMag;
+#endif
+    const batteryMetersConfig_t *meters = &edit->batteryMeters;
+    d->batteryCurrentEnabled = (edit->features & FEATURE_CURRENT_METER) != 0;
+    d->batteryCurrentType = meters->current.type;
+#ifdef USE_ADC
+    d->batteryVoltageEnabled = (edit->features & FEATURE_VBAT) != 0;
+    d->batteryVoltageType = meters->voltage.type;
+#endif
+#ifdef USE_INA226
+    // Detection initializes the physical INA even when monitoring is disabled by a feature bit.
+    d->ina226Enabled = d->batteryCurrentType == CURRENT_SENSOR_INA226
+        || d->batteryVoltageType == VOLTAGE_SENSOR_INA226;
+    d->ina226Bus = meters->ina226.i2cBus;
+    d->ina226Address = meters->ina226.i2cAddress;
+#endif
+    const battery2Config_t *battery2 = &edit->battery2;
+    d->battery2VoltageEnabled = battery2->voltageEnabled;
+    d->battery2CurrentEnabled = battery2->currentEnabled;
+    d->battery2VoltageSensor = battery2->voltageSensor;
+    d->battery2CurrentSensor = battery2->currentSensor;
+    d->battery2CanBatteryId = battery2->canBatteryId;
+#ifdef USE_BATTERY2_INA2XX
+    d->ina2xxEnabled = (d->battery2VoltageEnabled && d->battery2VoltageSensor == BATTERY2_SENSOR_I2C)
+        || (d->battery2CurrentEnabled && d->battery2CurrentSensor == BATTERY2_SENSOR_I2C);
+    d->ina2xxAddress = battery2->currentI2cAddress;
+#endif
+#ifdef USE_DASHBOARD
+    d->oledEnabled = (edit->features & FEATURE_DASHBOARD) != 0;
+#endif
+#ifdef USE_I2C_IO_EXPANDER
+    d->pcf8574Enabled = true;
+#endif
+#if defined(USE_1WIRE) && defined(USE_1WIRE_DS2482)
+    d->ds2482Enabled = true;
+#endif
+}
+
+void i2cRegistryGetDependencies(i2cDeviceAddressDependencies_t *d)
+{
+    i2cLegacyConfigEdit_t edit;
+    i2cLegacyConfigEditInit(&edit);
+    legacyDependencies(&edit, d);
+}
+
+bool i2cRegistryDependenciesValid(void)
+{
+    i2cDeviceAddressDependencies_t d;
+    i2cDeviceAddressError_t error;
+    i2cRegistryGetDependencies(&d);
+    return i2cDeviceAddressValidate(i2cDeviceAddressPending(), &d, &error);
+}
+
+_Static_assert(sizeof(i2cLegacyConfigEdit_t) <= 256, "I2C legacy candidate exceeds its RAM budget");
+
+void i2cLegacyConfigEditInit(i2cLegacyConfigEdit_t *edit)
+{
+    *edit = (i2cLegacyConfigEdit_t){
+        .generation = i2cDeviceAddressState()->configGeneration,
+        .features = featureMask(),
+        .capacity = currentBatteryProfile ? currentBatteryProfile->capacity.value : 0,
+        .batteryMeters = *batteryMetersConfig(),
+        .battery2 = *battery2Config(),
+        .batteryProfile = getConfigBatteryProfile(),
+        .accelerometer = accelerometerConfig()->acc_hardware,
+        .barometer = barometerConfig()->baro_hardware,
+        .compass = compassConfig()->mag_hardware,
+        .pitot = pitotmeterConfig()->pitot_hardware,
+        .rangefinder = rangefinderConfig()->rangefinder_hardware,
+#ifdef USE_OPFLOW
+        .opticalFlow = opticalFlowConfig()->opflow_hardware,
+#endif
+#ifdef USE_MULTI_SENSOR
+        .multiBaro = multiSensorConfig()->baroEnabled,
+#endif
+#ifdef USE_MULTI_MAG
+        .multiMag = multiMagConfig()->enabled,
+#endif
+    };
+}
+
+static bool prepareLegacyConfigEdit(const i2cLegacyConfigEdit_t *edit)
+{
+    i2cDeviceAddressDependencies_t candidate;
+    i2cDeviceAddressError_t error;
+    const i2cDeviceAddressState_t *state = i2cDeviceAddressState();
+    if (!state->bootCaptured || state->bootInvalidLatched || state->configGeneration != edit->generation) {
+        return false;
+    }
+
+    legacyDependencies(edit, &candidate);
+    const i2cDeviceAddressRegistry_t *pending = i2cDeviceAddressPending();
+    if (i2cDeviceAddressDependenciesEqual(&candidate, i2cDeviceAddressPendingDependencies())) {
+        return i2cDeviceAddressValidate(pending, &candidate, &error);
+    }
+    return i2cDeviceAddressCommit(pending, &candidate, ARMING_FLAG(ARMED), edit->generation, &error);
+}
+
+bool i2cLegacyConfigEditCommit(const i2cLegacyConfigEdit_t *edit)
+{
+    if (edit->batteryProfile != getConfigBatteryProfile() || !prepareLegacyConfigEdit(edit)) {
+        return false;
+    }
+
+    // All validation has succeeded. MSP, CLI and the arming state run cooperatively.
+    featureConfigMutable()->enabledFeatures = edit->features;
+    *batteryMetersConfigMutable() = edit->batteryMeters;
+    *battery2ConfigMutable() = edit->battery2;
+    if (currentBatteryProfile) {
+        currentBatteryProfileMutable->capacity.value = edit->capacity;
+    }
+    accelerometerConfigMutable()->acc_hardware = edit->accelerometer;
+    barometerConfigMutable()->baro_hardware = edit->barometer;
+    compassConfigMutable()->mag_hardware = edit->compass;
+    pitotmeterConfigMutable()->pitot_hardware = edit->pitot;
+    rangefinderConfigMutable()->rangefinder_hardware = edit->rangefinder;
+#ifdef USE_OPFLOW
+    opticalFlowConfigMutable()->opflow_hardware = edit->opticalFlow;
+#endif
+#ifdef USE_MULTI_SENSOR
+    multiSensorConfigMutable()->baroEnabled = edit->multiBaro;
+#endif
+#ifdef USE_MULTI_MAG
+    multiMagConfigMutable()->enabled = edit->multiMag;
+#endif
+    return true;
+}
+
+i2cLegacySettingResult_e i2cLegacySetU8(unsigned settingIndex, uint8_t value)
+{
+    i2cLegacyConfigEdit_t edit;
+    i2cLegacyConfigEditInit(&edit);
+    switch (settingIndex) {
+#ifdef SETTING_BARO_HARDWARE
+    case SETTING_BARO_HARDWARE: edit.barometer = value; break;
+#endif
+#ifdef SETTING_MAG_HARDWARE
+    case SETTING_MAG_HARDWARE: edit.compass = value; break;
+#endif
+#ifdef SETTING_PITOT_HARDWARE
+    case SETTING_PITOT_HARDWARE: edit.pitot = value; break;
+#endif
+#ifdef SETTING_RANGEFINDER_HARDWARE
+    case SETTING_RANGEFINDER_HARDWARE: edit.rangefinder = value; break;
+#endif
+#ifdef SETTING_MULTI_BARO_ENABLED
+    case SETTING_MULTI_BARO_ENABLED: edit.multiBaro = value != 0; break;
+#endif
+#ifdef SETTING_MULTI_MAG_ENABLED
+    case SETTING_MULTI_MAG_ENABLED: edit.multiMag = value != 0; break;
+#endif
+#ifdef SETTING_VBAT_METER_TYPE
+    case SETTING_VBAT_METER_TYPE: edit.batteryMeters.voltage.type = value; break;
+#endif
+    case SETTING_CURRENT_METER_TYPE: edit.batteryMeters.current.type = value; break;
+#ifdef SETTING_INA_BUS
+    case SETTING_INA_BUS: edit.batteryMeters.ina226.i2cBus = value; break;
+#endif
+#ifdef SETTING_INA_ADDRESS
+    case SETTING_INA_ADDRESS: edit.batteryMeters.ina226.i2cAddress = value; break;
+#endif
+    default: return I2C_LEGACY_SETTING_UNHANDLED;
+    }
+
+    const setting_t *setting = settingGet(settingIndex);
+    if (value < settingGetMin(setting) || value > settingGetMax(setting) || !i2cLegacyConfigEditCommit(&edit)) {
+        return I2C_LEGACY_SETTING_REJECTED;
+    }
+    return I2C_LEGACY_SETTING_ACCEPTED;
+}
+
+bool i2cLegacyResetConfig(void)
+{
+    if (i2cDeviceAddressPending()->count || i2cDeviceAddressIsRecoveryRequired() ||
+        i2cRegistryTransactionBusy() || ARMING_FLAG(ARMED)) {
+        return false;
+    }
+
+    // Synchronous cooperative reset; keep the bounded reset scratch off the MSP stack.
+    static i2cLegacyConfigEdit_t edit;
+    i2cLegacyConfigEditInit(&edit);
+    if (!pgResetCopy(&edit.batteryMeters, PG_BATTERY_METERS_CONFIG) ||
+        !pgResetCopy(&edit.battery2, PG_BATTERY2_CONFIG)) {
+        return false;
+    }
+
+    // MATEKH743HD targetConfiguration only changes PINIO and beeper settings.
+    // Read the same reset templates as resetConfigs without writing any live PG.
+#define READ_RESET_FIELD(type, pgn, member, selector) do { \
+        static type defaults; \
+        if (!pgResetCopy(&defaults, pgn)) { return false; } \
+        edit.selector = defaults.member; \
+    } while (0)
+    READ_RESET_FIELD(featureConfig_t, PG_FEATURE_CONFIG, enabledFeatures, features);
+    READ_RESET_FIELD(barometerConfig_t, PG_BAROMETER_CONFIG, baro_hardware, barometer);
+    READ_RESET_FIELD(compassConfig_t, PG_COMPASS_CONFIG, mag_hardware, compass);
+    READ_RESET_FIELD(pitotmeterConfig_t, PG_PITOTMETER_CONFIG, pitot_hardware, pitot);
+    READ_RESET_FIELD(rangefinderConfig_t, PG_RANGEFINDER_CONFIG, rangefinder_hardware, rangefinder);
+#ifdef USE_MULTI_SENSOR
+    READ_RESET_FIELD(multiSensorConfig_t, PG_MULTI_SENSOR_CONFIG, baroEnabled, multiBaro);
+#endif
+#ifdef USE_MULTI_MAG
+    READ_RESET_FIELD(multiMagConfig_t, PG_MULTI_MAG_CONFIG, enabled, multiMag);
+#endif
+#undef READ_RESET_FIELD
+    if (!prepareLegacyConfigEdit(&edit)) {
+        return false;
+    }
+
+    i2cDeviceAddressRequireResetReboot();
+    // Resetting live mixer/RX/calibration requires a clean initialization before flight.
+    mixerResetDisarmedMotors();
+    stopMotors();
+    resetEEPROM();
+    return true;
+}
+
+static bool i2cRegistryValidateCurrentConfig(void)
+{
+    i2cDeviceAddressDependencies_t current;
+    i2cDeviceAddressError_t error;
+    i2cRegistryGetDependencies(&current);
+    return i2cDeviceAddressDependenciesEqual(&current, i2cDeviceAddressPendingDependencies())
+        && i2cDeviceAddressValidate(i2cDeviceAddressPending(), &current, &error);
+}
+#endif

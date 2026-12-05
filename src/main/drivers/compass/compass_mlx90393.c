@@ -190,6 +190,7 @@ bool mlx90393Detect(magDev_t * mag)
     mag->init = mlx90393Init;
     mag->read = mlx90393Read;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 

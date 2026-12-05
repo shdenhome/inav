@@ -60,6 +60,13 @@ main_sources(COMMON_SRC
     common/circular_queue.c
     common/circular_queue.h
 
+    config/i2c_config_flash_proof.c
+    config/i2c_device_addresses.c
+    config/i2c_device_addresses.h
+    drivers/i2c_device_catalog.c
+    drivers/i2c_device_catalog.h
+    msp/msp_i2c_device_addresses_codec.c
+    msp/msp_i2c_device_addresses.c
     config/config_eeprom.c
     config/config_eeprom.h
     config/config_streamer.c

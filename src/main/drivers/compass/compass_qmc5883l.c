@@ -171,6 +171,7 @@ bool qmc5883Detect(magDev_t * mag)
     mag->init = qmc5883Init;
     mag->read = qmc5883Read;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 #endif

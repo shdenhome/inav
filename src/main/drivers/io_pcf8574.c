@@ -68,6 +68,7 @@ bool pcf8574Init(void)
         return false;
     }
 
+    busDeviceReportDetected(busDev);
     return true;
 }
 

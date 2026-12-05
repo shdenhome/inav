@@ -21,3 +21,7 @@
 
 void mspFcInit(void);
 mspResult_e mspFcProcessCommand(mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *mspPostProcessFn);
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+mspResult_e mspFcProcessRecoveryCommand(mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *post);
+#endif

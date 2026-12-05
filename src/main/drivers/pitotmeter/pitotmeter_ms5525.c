@@ -222,5 +222,6 @@ bool ms5525Detect(pitotDev_t * pitot)
     pitot->get = ms5525_read;
     pitot->calculate = ms5525_calculate;
 
+    busDeviceReportDetected(pitot->busDev);
     return true;
 }

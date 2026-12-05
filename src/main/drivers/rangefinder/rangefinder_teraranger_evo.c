@@ -143,6 +143,7 @@ bool teraRangerDetect(rangefinderDev_t *rangefinder){
     rangefinder->update = &teraRangerUpdate;
     rangefinder->read = &teraRangerGetDistance;
 
+    busDeviceReportDetected(rangefinder->busDev);
     return true;
 }
 

@@ -148,5 +148,6 @@ bool ms4525Detect(pitotDev_t * pitot)
     pitot->start = ms4525_start;
     pitot->get = ms4525_read;
     pitot->calculate = ms4525_calculate;
+    busDeviceReportDetected(pitot->busDev);
     return true;
 }

@@ -400,6 +400,7 @@ bool ug2864hsweg01InitI2C(void)
 
     i2c_OLED_clear_display();
 
+    busDeviceReportDetected(busDev);
     return true;
 }
 

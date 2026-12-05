@@ -175,6 +175,7 @@ bool ist8308Detect(magDev_t * mag)
     mag->init = ist8308Init;
     mag->read = ist8308Read;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 

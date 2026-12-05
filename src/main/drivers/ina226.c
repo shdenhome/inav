@@ -130,6 +130,7 @@ bool ina226Init(ina226Dev_t *dev, uint8_t i2cBus, uint8_t i2cAddress)
         return false;
     }
 
+    busDeviceReportDetected(dev->busDev);
     return true;
 }
 

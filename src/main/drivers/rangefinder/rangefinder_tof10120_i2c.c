@@ -119,6 +119,7 @@ bool tof10120Detect(rangefinderDev_t *rangefinder)
     rangefinder->update = &tof10120i2cUpdate;
     rangefinder->read = &tof10120i2cGetDistance;
 
+    busDeviceReportDetected(rangefinder->busDev);
     return true;
 }
 #endif

@@ -54,12 +54,21 @@ static vcpPort_t vcpPort;
 // Track DTR (Data Terminal Ready) state - indicates if host has COM port open
 // Default to true - assume connected until host explicitly clears DTR
 static volatile bool cdcPortOpened = true;
+#ifdef USE_I2C_DEVICE_ADDRESSES
+static volatile uint32_t cdcConnectionEpoch = 1;
+uint32_t usbVcpConnectionEpoch(void) { return cdcConnectionEpoch == UINT32_MAX ? 0 : cdcConnectionEpoch; }
+#endif
 
 static void cdcCtrlLineStateCallback(void *context, uint16_t ctrlLineState)
 {
     UNUSED(context);
     // DTR is bit 0 of control line state
-    cdcPortOpened = (ctrlLineState & 0x01) != 0;
+    const bool opened = (ctrlLineState & 0x01) != 0;
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    // Remember even a close/open pair between scheduler polls.
+    if (opened != cdcPortOpened && cdcConnectionEpoch != UINT32_MAX) { cdcConnectionEpoch++; }
+#endif
+    cdcPortOpened = opened;
 }
 
 static void usbVcpSetBaudRate(serialPort_t *instance, uint32_t baudRate)
@@ -86,6 +95,24 @@ static void usbVcpSetOptions(serialPort_t *instance, portOptions_t options)
     // TODO implement
 }
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+void usbVcpDiscardInput(void)
+{
+#if defined(STM32H7) || defined(STM32F7)
+    CDC_DiscardReceivedData();
+#endif
+}
+
+bool usbVcpIsTransmitIdle(void)
+{
+#if defined(STM32H7) || defined(STM32F7)
+    return CDC_TransmitIdle();
+#else
+    return true;
+#endif
+}
+#endif
+
 static bool isUsbVcpTransmitBufferEmpty(const serialPort_t *instance)
 {
     UNUSED(instance);
@@ -104,7 +131,10 @@ static uint8_t usbVcpRead(serialPort_t *instance)
     UNUSED(instance);
 
     uint8_t buf[1];
-
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    // USB reconfiguration may empty RX between Available and Read.
+    return CDC_Receive_DATA(buf, 1) ? buf[0] : 0;
+#endif
     while (true) {
         if (CDC_Receive_DATA(buf, 1))
             return buf[0];

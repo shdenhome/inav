@@ -390,6 +390,7 @@ bool baroDPS310Detect(baroDev_t *baro)
 
     baro->calculate = deviceCalculate;
 
+    busDeviceReportDetected(baro->busDev);
     return true;
 }
 

@@ -25,6 +25,7 @@
 #include "config/config_eeprom.h"
 
 #include "fc/config.h"
+#include "fc/i2c_legacy_config.h"
 #include "fc/runtime_config.h"
 
 #include "sensors/acceleration.h"
@@ -79,36 +80,48 @@ bool sensorsAutodetect(void)
     opflowInit();
 #endif
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    i2cLegacyConfigEdit_t edit;
+    i2cLegacyConfigEditInit(&edit);
+#define SET_DETECTED_SENSOR(selector, field, index) edit.selector = detectedSensors[index]
+#else
+#define SET_DETECTED_SENSOR(selector, field, index) field = detectedSensors[index]
+#endif
+
     if (accelerometerConfig()->acc_hardware == ACC_AUTODETECT) {
-        accelerometerConfigMutable()->acc_hardware = detectedSensors[SENSOR_INDEX_ACC];
+        SET_DETECTED_SENSOR(accelerometer, accelerometerConfigMutable()->acc_hardware, SENSOR_INDEX_ACC);
         eepromUpdatePending = true;
     }
 
 #ifdef USE_BARO
     if (barometerConfig()->baro_hardware == BARO_AUTODETECT) {
-        barometerConfigMutable()->baro_hardware = detectedSensors[SENSOR_INDEX_BARO];
+        SET_DETECTED_SENSOR(barometer, barometerConfigMutable()->baro_hardware, SENSOR_INDEX_BARO);
         eepromUpdatePending = true;
     }
 #endif
 
 #ifdef USE_MAG
     if (!multiMagEnabled() && compassConfig()->mag_hardware == MAG_AUTODETECT) {
-        compassConfigMutable()->mag_hardware = detectedSensors[SENSOR_INDEX_MAG];
+        SET_DETECTED_SENSOR(compass, compassConfigMutable()->mag_hardware, SENSOR_INDEX_MAG);
         eepromUpdatePending = true;
     }
 #endif
 
 #ifdef USE_PITOT
     if (pitotmeterConfig()->pitot_hardware == PITOT_AUTODETECT) {
-        pitotmeterConfigMutable()->pitot_hardware = detectedSensors[SENSOR_INDEX_PITOT];
+        SET_DETECTED_SENSOR(pitot, pitotmeterConfigMutable()->pitot_hardware, SENSOR_INDEX_PITOT);
         eepromUpdatePending = true;
     }
 #endif
+#undef SET_DETECTED_SENSOR
 
 #ifdef USE_IRLOCK
     irlockInit();
 #endif
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    eepromUpdatePending = eepromUpdatePending && i2cLegacyConfigEditCommit(&edit);
+#endif
     if (eepromUpdatePending) {
         suspendRxSignal();
         writeEEPROM();

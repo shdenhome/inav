@@ -201,6 +201,7 @@ bool ist8310Detect(magDev_t * mag)
         if (deviceDetect(mag)) {
             mag->init = ist8310Init;
             mag->read = ist8310Read;
+            busDeviceReportDetected(mag->busDev);
             return true;
         } else {
             busDeviceDeInit(mag->busDev);

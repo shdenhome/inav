@@ -24,6 +24,10 @@
 #include "drivers/serial_softserial.h"
 
 #include "fc/fc_init.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "config/i2c_device_addresses.h"
+#include "msp/msp_serial.h"
+#endif
 
 #include "scheduler/scheduler.h"
 
@@ -67,6 +71,11 @@ int main(void)
 {
 #endif
     init();
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (i2cDeviceAddressIsRecoveryRequired() && !i2cDeviceAddressHasBootSnapshot()) {
+        while (true) { mspSerialRecoveryProcess(); }
+    }
+#endif
     loopbackInit();
 
     while (true) {

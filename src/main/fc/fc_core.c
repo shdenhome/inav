@@ -20,6 +20,10 @@
 #include <stdint.h>
 
 #include "platform.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "config/i2c_device_addresses.h"
+#include "msp/msp_i2c_device_addresses.h"
+#endif
 
 #include "blackbox/blackbox.h"
 #include "blackbox/blackbox_io.h"
@@ -208,6 +212,9 @@ int16_t FAST_CODE getAxisRcCommand(int16_t rawData, int16_t rate, int16_t deadba
 
 static void updateArmingStatus(void)
 {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (!i2cDeviceAddressCanArm()) { ENABLE_ARMING_FLAG(ARMING_DISABLED_INVALID_SETTING); }
+#endif
     if (ARMING_FLAG(ARMED)) {
         LED0_ON;
     } else {
@@ -604,6 +611,12 @@ void tryArm(void)
     if (ARMING_FLAG(ARMED)) {
         return;
     }
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    // Independent of LC/emergency flag overrides, before both Turtle and normal ARM.
+    if (!i2cDeviceAddressCanArm()) {
+        return;
+    }
+#endif
 
 #ifdef USE_DSHOT
 #ifdef USE_MULTI_FUNCTIONS
@@ -613,6 +626,9 @@ void tryArm(void)
 #endif
     if (STATE(MULTIROTOR) && turtleIsActive && !FLIGHT_MODE(TURTLE_MODE) && emergencyArmingCanOverrideArmingDisabled() && areAllMotorsDshot()) {
         sendDShotCommand(DSHOT_CMD_SPIN_DIRECTION_REVERSED);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        mspI2cDeviceSessionReset();
+#endif
         ENABLE_ARMING_FLAG(ARMED);
         ENABLE_FLIGHT_MODE(TURTLE_MODE);
         return;
@@ -639,6 +655,9 @@ void tryArm(void)
 
         lastDisarmReason = DISARM_NONE;
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        mspI2cDeviceSessionReset();
+#endif
         ENABLE_ARMING_FLAG(ARMED);
         ENABLE_ARMING_FLAG(WAS_EVER_ARMED);
         //It is required to inform the mixer that arming was executed and it has to switch to the FORWARD direction

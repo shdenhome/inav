@@ -161,5 +161,6 @@ bool dlvrDetect(pitotDev_t * pitot)
     pitot->start = dlvr_start;
     pitot->get = dlvr_read;
     pitot->calculate = dlvr_calculate;
+    busDeviceReportDetected(pitot->busDev);
     return true;
 }

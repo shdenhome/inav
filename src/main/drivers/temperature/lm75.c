@@ -75,6 +75,7 @@ bool lm75Detect(temperatureDev_t *tempDev, uint8_t partialAddress)
 
     tempDev->read = lm75Read;
 
+    busDeviceReportDetected(tempDev->busDev);
     return true;
 }
 

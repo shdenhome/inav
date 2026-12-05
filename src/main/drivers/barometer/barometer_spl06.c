@@ -249,6 +249,7 @@ bool spl06Detect(baroDev_t *baro)
 
     baro->calculate = spl06_calculate;
 
+    busDeviceReportDetected(baro->busDev);
     return true;
 }
 

@@ -19,6 +19,9 @@
 #include <stdint.h>
 
 #include <platform.h>
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "drivers/i2c_device_catalog.h"
+#endif
 #include "build/build_config.h"
 #include "build/debug.h"
 #include "common/utils.h"
@@ -207,6 +210,11 @@ bool bmp280Detect(baroDev_t *baro)
 
     baro->calculate = bmp280_calculate;
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (baro->busDev->busType == BUSTYPE_I2C) {
+        i2cDeviceCatalogRecordDetected(0x0102, 0, baro->busDev->busdev.i2c.i2cBus + 1, baro->busDev->busdev.i2c.address);
+    }
+#endif
     return true;
 }
 

@@ -23,6 +23,7 @@
 #include "common/time.h"
 #include "config/parameter_group.h"
 #include "drivers/adc.h"
+
 #include "fc/stats.h"
 
 #define MAX_PROFILE_COUNT 3
@@ -136,7 +137,16 @@ void copyCurrentProfileToProfileSlot(uint8_t profileSlotIndex);
 void initEEPROM(void);
 void resetEEPROM(void);
 void readEEPROM(void);
-void writeEEPROM(void);
+bool writeEEPROM(void);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+bool writeI2cRecoveryEEPROM(void);
+#endif
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "drivers/i2c_device_catalog.h"
+void i2cRegistryGetDependencies(i2cDeviceAddressDependencies_t *dependencies);
+bool i2cRegistryDependenciesValid(void);
+bool i2cRegistryTransactionBusy(void);
+#endif
 void ensureEEPROMContainsValidData(void);
 void processDelayedSave(void);
 
@@ -147,15 +157,15 @@ void validateAndFixTargetConfig(void);
 
 uint8_t getConfigProfile(void);
 bool setConfigProfile(uint8_t profileIndex);
-void setConfigProfileAndWriteEEPROM(uint8_t profileIndex);
+bool setConfigProfileAndWriteEEPROM(uint8_t profileIndex);
 
 uint8_t getConfigBatteryProfile(void);
 bool setConfigBatteryProfile(uint8_t profileIndex);
-void setConfigBatteryProfileAndWriteEEPROM(uint8_t profileIndex);
+bool setConfigBatteryProfileAndWriteEEPROM(uint8_t profileIndex);
 
 uint8_t getConfigMixerProfile(void);
 bool setConfigMixerProfile(uint8_t profileIndex);
-void setConfigMixerProfileAndWriteEEPROM(uint8_t profileIndex);
+bool setConfigMixerProfileAndWriteEEPROM(uint8_t profileIndex);
 
 void setGyroCalibration(float getGyroZero[XYZ_AXIS_COUNT]);
 void setGravityCalibration(float getGravity);

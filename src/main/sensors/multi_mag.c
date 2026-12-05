@@ -13,6 +13,9 @@
 #include "common/maths.h"
 #include "config/parameter_group_ids.h"
 #include "drivers/bus.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "drivers/i2c_device_catalog.h"
+#endif
 #include "drivers/bus_i2c.h"
 #include "drivers/time.h"
 #include "drivers/compass/compass.h"
@@ -175,15 +178,18 @@ static bool endpointClaimed(I2CDevice bus, uint8_t address)
     return false;
 }
 // Pure probing: never modifies global sensor status or registry-owned device memory.
-static bool probeEndpoint(unsigned slot, I2CDevice bus, uint8_t address)
+static bool probeEndpoint(unsigned slot, I2CDevice bus, uint8_t address, uint8_t originalAddress)
 {
     multiMagDevice_t *s=&devices[slot];
     // Preserve the existing AUTO preference when two compatible drivers share an ID.
     static const uint8_t order[]={MAG_QMC5883,MAG_QMC5883P,MAG_HMC5883,MAG_AK8975,MAG_AK8963,MAG_MAG3110,MAG_IST8310,MAG_IST8308,MAG_LIS2MDL,MAG_LIS3MDL,MAG_VCM5883,MAG_MLX90393};
     for (unsigned choice=0;choice<ARRAYLEN(order);choice++) {
+        if (address != originalAddress &&
+            ((originalAddress == 0x0d && order[choice] != MAG_QMC5883) ||
+             ((originalAddress == 0x1c || originalAddress == 0x1e) && order[choice] != MAG_LIS3MDL))) continue;
         for (const busDeviceDescriptor_t *d=MAG_REGISTRY_START;d<MAG_REGISTRY_END;d++) {
             if (d->busType!=BUSTYPE_I2C || typeForHardware(d->devHwType)!=order[choice]) continue;
-            if (d->busdev.i2c.address!=address && !(order[choice]==MAG_LIS3MDL && address==0x1c)) continue;
+            if (d->busdev.i2c.address!=originalAddress && !(order[choice]==MAG_LIS3MDL && originalAddress==0x1c)) continue;
             memset(s,0,sizeof(*s));
             s->descriptor=*d; s->descriptor.devicePtr=&s->bus;
             s->descriptor.busdev.i2c.i2cBus=bus; s->descriptor.busdev.i2c.address=address;
@@ -199,6 +205,9 @@ static bool probeEndpoint(unsigned slot, I2CDevice bus, uint8_t address)
             s->readError=s->retryInit=!s->initialized;
             s->nextInitUs=(uint32_t)micros()+1000000;
             s->hardware=order[choice]; s->detected=true;
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            i2cDeviceCatalogRecordMultiMag(slot, bus + 1, address);
+#endif
             s->id=((uint32_t)(bus+1)<<16)|((uint32_t)address<<8)|s->hardware;
             s->calibrationStatus=calibrationValid(slot)?MAG_CAL_OK:MAG_CAL_NEEDED;
             refreshAlignment(slot);
@@ -225,8 +234,12 @@ bool multiMagInit(void)
         if (!i2cIsInitialized(bus)) continue;
         for (unsigned address=0;address<ARRAYLEN(addresses);address++) {
             const unsigned slot=bus*ARRAYLEN(addresses)+address;
-            if (endpointClaimed(bus,addresses[address])) continue;
-            if (probeEndpoint(slot,bus,addresses[address]))
+            uint8_t destination = addresses[address];
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            destination = i2cDeviceAddressResolve(I2C_ENDPOINT_MULTI_MAG, slot, bus + 1, destination);
+#endif
+            if (!destination || endpointClaimed(bus,destination)) continue;
+            if (probeEndpoint(slot,bus,destination,addresses[address]))
                 inventoryGeneration=(inventoryGeneration*31u)^(devices[slot].id&0xffffu)^(devices[slot].id>>16);
         }
     }

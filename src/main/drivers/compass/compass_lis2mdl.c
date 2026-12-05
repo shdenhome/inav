@@ -137,6 +137,7 @@ bool lis2mdlDetect(magDev_t *mag)
     mag->init = lis2mdlInit;
     mag->read = lis2mdlRead;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 

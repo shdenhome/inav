@@ -318,6 +318,12 @@ void busInit(void);
 busDevice_t * busDeviceInit(busType_e bus, devHardwareType_e hw, uint8_t tag, resourceOwner_e owner);
 busDevice_t * busDeviceOpen(busType_e bus, devHardwareType_e hw, uint8_t tag);
 void busDeviceDeInit(busDevice_t * dev);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+/* Call only after the driver's own detection succeeds, never on ACK/probe alone. */
+void busDeviceReportDetected(const busDevice_t *dev);
+#else
+static inline void busDeviceReportDetected(const busDevice_t *dev) { (void)dev; }
+#endif
 
 uint32_t busDeviceReadScratchpad(const busDevice_t * dev);
 void busDeviceWriteScratchpad(busDevice_t * dev, uint32_t value);

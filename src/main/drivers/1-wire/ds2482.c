@@ -427,6 +427,7 @@ bool ds2482Detect(owDev_t *owDev)
     owDev->owTripletResult = ds2482OwTripletResult;
     owDev->owTriplet = ds2482OwTriplet;
 
+    busDeviceReportDetected(owDev->busDev);
     return true;
 }
 

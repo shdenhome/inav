@@ -127,6 +127,7 @@ bool us42Detect(rangefinderDev_t *rangefinder)
     rangefinder->update = &us42Update;
     rangefinder->read = &us42GetDistance;
 
+    busDeviceReportDetected(rangefinder->busDev);
     return true;
 }
 #endif

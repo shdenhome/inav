@@ -327,9 +327,10 @@ void processRcStickPositions(bool isThrottleLow)
             i = 3;
 
         if (i) {
-            setConfigBatteryProfileAndWriteEEPROM(i - 1);
-            batteryDisableProfileAutoswitch();
-            activateBatteryProfile();
+            if (setConfigBatteryProfileAndWriteEEPROM(i - 1)) {
+                batteryDisableProfileAutoswitch();
+                activateBatteryProfile();
+            }
             return;
         }
 

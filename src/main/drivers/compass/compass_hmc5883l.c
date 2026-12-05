@@ -216,6 +216,7 @@ bool hmc5883lDetect(magDev_t * mag)
     mag->init = hmc5883lInit;
     mag->read = hmc5883lRead;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 #endif

@@ -20,6 +20,9 @@
 #include <string.h>
 
 #include "platform.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "config/i2c_device_addresses.h"
+#endif
 
 #include "blackbox/blackbox.h"
 #include "blackbox/blackbox_io.h"
@@ -260,6 +263,15 @@ void init(void)
     suspendRxSignal();
     readEEPROM();
     resumeRxSignal();
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (i2cDeviceAddressIsRecoveryRequired() && !i2cDeviceAddressHasBootSnapshot()) {
+        // No normal peripheral, receiver, timer, motor or sensor initialization is reachable.
+        serialInit(false);
+        usbVcpInitHardware();
+        mspSerialInitRecovery();
+        return;
+    }
+#endif
 
 #ifdef USE_I2C
     i2cSetSpeed(systemConfig()->i2c_speed);

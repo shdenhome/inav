@@ -180,6 +180,7 @@ bool ak8963Detect(magDev_t * mag)
     mag->init = ak8963Init;
     mag->read = ak8963Read;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 #endif

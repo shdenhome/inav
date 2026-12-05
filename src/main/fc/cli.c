@@ -25,6 +25,11 @@
 #include <ctype.h>
 
 #include "platform.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "config/i2c_device_addresses.h"
+#include "drivers/i2c_device_catalog.h"
+#include "msp/msp_i2c_device_addresses.h"
+#endif
 
 bool cliMode = false;
 
@@ -74,6 +79,7 @@ bool cliMode = false;
 #include "fc/fc_core.h"
 #include "fc/cli.h"
 #include "fc/config.h"
+#include "fc/i2c_legacy_config.h"
 #include "fc/control_profile.h"
 #include "fc/rc_adjustments.h"
 #include "fc/rc_controls.h"
@@ -641,12 +647,21 @@ typedef union {
     float float_value;
 } int_float_value_t;
 
-static void cliSetIntFloatVar(const setting_t *var, const int_float_value_t value)
+static bool cliSetIntFloatVar(const setting_t *var, const int_float_value_t value)
 {
     void *ptr = settingGetValuePointer(var);
 
     switch (SETTING_TYPE(var)) {
     case VAR_UINT8:
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        {
+            const i2cLegacySettingResult_e result = i2cLegacySetU8(settingGetIndex(var), value.int_value);
+            if (result != I2C_LEGACY_SETTING_UNHANDLED) {
+                return result == I2C_LEGACY_SETTING_ACCEPTED;
+            }
+        }
+#endif
+        // Fall through.
     case VAR_INT8:
         *(int8_t *)ptr = value.int_value;
         break;
@@ -668,6 +683,7 @@ static void cliSetIntFloatVar(const setting_t *var, const int_float_value_t valu
         // Handled by cliSet directly
         break;
     }
+    return true;
 }
 
 static void cliPrompt(void)
@@ -3445,6 +3461,16 @@ static void cliFeature(char *cmdline)
                     break;
                 }
 #endif
+#ifdef USE_I2C_DEVICE_ADDRESSES
+                i2cLegacyConfigEdit_t edit;
+                i2cLegacyConfigEditInit(&edit);
+                edit.features = remove ? edit.features & ~mask : edit.features | mask;
+                if (!i2cLegacyConfigEditCommit(&edit)) {
+                    cliPrintErrorLine("I2C-dependent feature change rejected");
+                    break;
+                }
+                cliPrint(remove ? "Disabled" : "Enabled");
+#else
                 if (remove) {
                     featureClear(mask);
                     cliPrint("Disabled");
@@ -3452,6 +3478,7 @@ static void cliFeature(char *cmdline)
                     featureSet(mask);
                     cliPrint("Enabled");
                 }
+#endif
                 cliPrintLinef(" %s", featureNames[i]);
                 break;
             }
@@ -3843,6 +3870,11 @@ static void cliMotor(char *cmdline)
     }
 
     if (index == 2) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        if (i2cDeviceAddressRuntimeResetPending()) {
+            cliPrintErrorLine("Reboot required after resetting configuration"); return;
+        }
+#endif
         if (motor_value < PWM_RANGE_MIN || motor_value > PWM_RANGE_MAX) {
             cliShowArgumentRangeError("value", 1000, 2000);
             return;
@@ -3896,7 +3928,7 @@ static void cliControlProfile(char *cmdline)
     } else {
         const int i = fastA2I(cmdline) - 1;
         if (i >= 0 && i < MAX_PROFILE_COUNT) {
-            setConfigProfileAndWriteEEPROM(i);
+            if (!setConfigProfileAndWriteEEPROM(i)) { cliPrintErrorLine("Profile not saved"); return; }
             cliControlProfile("");
         }
     }
@@ -3925,7 +3957,7 @@ static void cliBatteryProfile(char *cmdline)
     } else {
         const int i = fastA2I(cmdline) - 1;
         if (i >= 0 && i < MAX_PROFILE_COUNT) {
-            setConfigBatteryProfileAndWriteEEPROM(i);
+            if (!setConfigBatteryProfileAndWriteEEPROM(i)) { cliPrintErrorLine("Profile not saved"); return; }
             cliBatteryProfile("");
         }
     }
@@ -3952,7 +3984,7 @@ static void cliMixerProfile(char *cmdline)
     } else {
         const int i = fastA2I(cmdline) - 1;
         if (i >= 0 && i < MAX_MIXER_PROFILE_COUNT) {
-            setConfigMixerProfileAndWriteEEPROM(i);
+            if (!setConfigMixerProfileAndWriteEEPROM(i)) { cliPrintErrorLine("Profile not saved"); return; }
             cliMixerProfile("");
         }
     }
@@ -4017,6 +4049,141 @@ static void cliBatch(char *cmdline)
 }
 #endif
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+static bool cliI2cUnsigned(const char *text, unsigned base, unsigned maximum, unsigned *value)
+{
+    if (!text || !*text || *text == '-' || *text == '+') { return false; }
+    char *end;
+    const unsigned long parsed = strtoul(text, &end, base);
+    if (*end || parsed > maximum) { return false; }
+    *value = parsed;
+    return true;
+}
+
+static void cliI2cPrintAddress(uint8_t address)
+{
+    if (address) { cliPrintf("0x%02x", address); }
+    else { cliPrint("unknown"); }
+}
+
+static void cliI2cDump(void)
+{
+    const i2cDeviceAddressRegistry_t *registry = i2cDeviceAddressPending();
+    if (i2cDeviceAddressIsRecoveryRequired()) {
+        cliPrintHashLine("I2C registry quarantined; use the explicit USB recovery command");
+        return;
+    }
+    for (unsigned i = 0; i < registry->count; i++) {
+        const i2cDeviceAddressEntry_t *e = &registry->entries[i];
+        cliPrintLinef("i2c_device set 0x%04x bus=%u instance=%u address=0x%02x", e->endpointId, e->bus, e->instance, e->address);
+    }
+}
+
+static void cliI2cDevice(char *cmdline)
+{
+    char *context;
+    char *operation = strtok_r(cmdline, " ", &context);
+    if (!operation || !strcmp(operation, "list")) {
+        i2cDeviceAddressDependencies_t dependencies;
+        i2cRegistryGetDependencies(&dependencies);
+        for (size_t i = 0; i < i2cDeviceCatalogCount(); i++) {
+            i2cDeviceCatalogEntry_t e;
+            i2cDeviceCatalogGet(i, &dependencies, &e);
+            cliPrintf("I2C%u endpoint=0x%04x instance=%u default=", e.key.bus, e.key.endpointId, e.key.instance);
+            for (unsigned j = 0; j < e.defaultCount; j++) {
+                if (j) { cliPrint(","); }
+                cliI2cPrintAddress(e.defaults[j]);
+            }
+            cliPrint(" configured=");
+            const i2cDeviceAddressRegistry_t *registry = i2cDeviceAddressPending();
+            uint8_t configured = 0;
+            for (unsigned j = 0; j < registry->count; j++) {
+                if (!i2cDeviceAddressCompareKeys(&e.key, &registry->entries[j])) { configured = registry->entries[j].address; }
+            }
+            if (configured || e.legacyAddress) { cliI2cPrintAddress(configured ? configured : e.legacyAddress); }
+            else { cliPrint("DEFAULT"); }
+            cliPrint(" actual="); cliI2cPrintAddress(e.actualKnown ? e.actualAddress : 0);
+            cliPrintLinef(" readonly=%u", e.readOnlyReason);
+        }
+        return;
+    }
+    if (!strcmp(operation, "dump") || !strcmp(operation, "diff")) { cliI2cDump(); return; }
+    const bool reset = !strcmp(operation, "reset");
+    if (strcmp(operation, "set") && !reset) {
+        cliPrintErrorLine("Use list | set <id> bus=N instance=N address=0xNN | reset <id> bus=N instance=N | reset all | dump");
+        return;
+    }
+    if (ARMING_FLAG(ARMED) || i2cRegistryTransactionBusy()) {
+        cliPrintErrorLine("I2C registry is armed or busy"); return;
+    }
+    char *name = strtok_r(NULL, " ", &context);
+    const bool resetAll = reset && name && !strcmp(name, "all");
+    i2cDeviceAddressEntry_t key = {0};
+    unsigned parsed;
+    if (!resetAll) {
+        if (name && !strcmp(name, "barometer.bmp280.main")) { key.endpointId = 0x0102; }
+        else if (!cliI2cUnsigned(name, 0, UINT16_MAX, &parsed) || !parsed) { cliPrintErrorLine("Invalid endpoint ID"); return; }
+        else { key.endpointId = parsed; }
+    }
+    bool haveBus = false, haveInstance = false, haveAddress = reset;
+    for (char *token = strtok_r(NULL, " ", &context); token; token = strtok_r(NULL, " ", &context)) {
+        if (resetAll) { cliPrintErrorLine("Unexpected reset argument"); return; }
+        if (!strncmp(token, "bus=", 4) && !haveBus && cliI2cUnsigned(token + 4, 10, 2, &parsed) && parsed) {
+            key.bus = parsed; haveBus = true;
+        } else if (!strncmp(token, "instance=", 9) && !haveInstance && cliI2cUnsigned(token + 9, 10, UINT8_MAX, &parsed)) {
+            key.instance = parsed; haveInstance = true;
+        } else if (!strncmp(token, "address=0x", 10) && !haveAddress && strlen(token + 8) == 4 &&
+            cliI2cUnsigned(token + 8, 16, 0x77, &parsed) && parsed >= 8) {
+            key.address = parsed; haveAddress = true;
+        } else { cliPrintErrorLine("Invalid I2C parameter; addresses require 7-bit HEX 0x08..0x77"); return; }
+    }
+    if (!resetAll && (!haveBus || !haveInstance || !haveAddress)) { cliPrintErrorLine("Missing I2C key/address"); return; }
+    if (!resetAll) {
+        i2cDeviceAddressDependencies_t dependencies;
+        i2cDeviceCatalogEntry_t entry;
+        i2cRegistryGetDependencies(&dependencies);
+        if (!i2cDeviceCatalogFind(&key, &dependencies, &entry) || !entry.mutable) {
+            cliPrintErrorLine("Unknown or read-only I2C endpoint"); return;
+        }
+    }
+    static i2cDeviceAddressRegistry_t candidate;
+    candidate = *i2cDeviceAddressPending();
+    if (resetAll) { candidate.count = 0; }
+    else {
+        unsigned index = 0;
+        while (index < candidate.count && i2cDeviceAddressCompareKeys(&candidate.entries[index], &key)) { index++; }
+        if (reset) {
+            if (index < candidate.count) {
+                memmove(candidate.entries + index, candidate.entries + index + 1,
+                    (candidate.count - index - 1) * sizeof(candidate.entries[0]));
+                candidate.count--;
+            }
+        } else {
+            if (index == candidate.count) {
+                if (candidate.count == I2C_DEVICE_ADDRESS_CAPACITY) { cliPrintErrorLine("I2C registry full"); return; }
+                candidate.count++;
+            }
+            candidate.entries[index] = key;
+            for (unsigned i = 1; i < candidate.count; i++) {
+                unsigned j = i;
+                while (j && i2cDeviceAddressCompareKeys(&candidate.entries[j - 1], &candidate.entries[j]) > 0) {
+                    const i2cDeviceAddressEntry_t previous = candidate.entries[j - 1];
+                    candidate.entries[j - 1] = candidate.entries[j]; candidate.entries[j] = previous; j--;
+                }
+            }
+        }
+    }
+    i2cDeviceAddressDependencies_t dependencies;
+    i2cDeviceAddressError_t error;
+    i2cRegistryGetDependencies(&dependencies);
+    if (!i2cDeviceAddressCommit(&candidate, &dependencies, ARMING_FLAG(ARMED), i2cDeviceAddressState()->configGeneration, &error)) {
+        cliPrintLinef("ERROR: I2C registry rejected reason=%u endpoint=0x%04x bus=%u", error.reason, error.keyA.endpointId, error.keyA.bus);
+        return;
+    }
+    cliPrintLine("I2C pending updated; save and reboot to apply.");
+}
+#endif
+
 static void cliSave(char *cmdline)
 {
     UNUSED(cmdline);
@@ -4032,20 +4199,30 @@ static void cliSave(char *cmdline)
     cliPrint("Saving");
     //copyCurrentProfileToProfileSlot(getConfigProfile();
     suspendRxSignal();
-    writeEEPROM();
+    const bool saved = writeEEPROM();
     resumeRxSignal();
+    if (!saved) { cliPrintErrorLine("Configuration not saved; no reboot"); return; }
     cliReboot();
 }
 
 static void cliDefaults(char *cmdline)
 {
     UNUSED(cmdline);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (!i2cLegacyResetConfig()) {
+        cliPrintErrorLine("I2C configuration does not permit resetting to defaults");
+        return;
+    }
+#endif
 
     cliPrint("Resetting to defaults");
+#ifndef USE_I2C_DEVICE_ADDRESSES
     resetEEPROM();
+#endif
     suspendRxSignal();
-    writeEEPROM();
+    const bool saved = writeEEPROM();
     resumeRxSignal();
+    if (!saved) { cliPrintErrorLine("Defaults not saved; no reboot"); return; }
 
 #ifdef USE_CLI_BATCH
     commandBatchError = false;
@@ -4190,7 +4367,10 @@ static void cliSet(char *cmdline)
                         }
                     }
 
-                    cliSetIntFloatVar(val, tmp);
+                    if (!cliSetIntFloatVar(val, tmp)) {
+                        cliPrintErrorLine("I2C-dependent setting rejected");
+                        return;
+                    }
 
                     cliPrintf("%s set to ", name);
                     cliPrintVar(val, 0);
@@ -4708,6 +4888,9 @@ static void printConfig(const char *cmdline, bool doDiff)
     if ((dumpMask & DUMP_MASTER) || (dumpMask & DUMP_ALL)) {
         cliPrintHashLine("version");
         cliVersion(NULL);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        cliPrintLine("i2c_device reset all");
+#endif
 
 #ifdef USE_CLI_BATCH
         cliPrintHashLine("start the command batch");
@@ -4872,6 +5055,10 @@ static void printConfig(const char *cmdline, bool doDiff)
     }
 
     if ((dumpMask & DUMP_MASTER) || (dumpMask & DUMP_ALL)) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        cliPrintHashLine("I2C device address overrides");
+        cliI2cDump();
+#endif
         cliPrintHashLine("save configuration\r\nsave");
     }
 
@@ -5279,6 +5466,9 @@ const clicmd_t cmdTable[] = {
     CLI_COMMAND_DEF("gpssats", "show GPS satellites", NULL, cliUbloxPrintSatelites),
 #endif
     CLI_COMMAND_DEF("help", NULL, NULL, cliHelp),
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    CLI_COMMAND_DEF("i2c_device", "I2C device addresses", "list | set | reset | dump | diff", cliI2cDevice),
+#endif
 #ifdef USE_LED_STRIP
     CLI_COMMAND_DEF("led", "configure leds", NULL, cliLed),
 #endif
@@ -5449,9 +5639,9 @@ void cliProcess(void)
                        && !sl_isalnum((unsigned)cliBuffer[strlen(cmd->name)]))    // next characted in bufffer is not alphanumeric (command is correctly terminated)
                         break;
                 }
-                if (cmd < cmdTable + ARRAYLEN(cmdTable))
+                if (cmd < cmdTable + ARRAYLEN(cmdTable)) {
                     cmd->func(cliBuffer + strlen(cmd->name) + 1);
-                else
+                } else
                     cliPrintError("Unknown command, try 'help'");
                 bufferIndex = 0;
             }

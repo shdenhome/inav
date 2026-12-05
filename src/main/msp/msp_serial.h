@@ -96,6 +96,11 @@ typedef struct {
 struct serialPort_s;
 typedef struct mspPort_s {
     struct serialPort_s *port; // null when port unused.
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    uint32_t ownerEpoch;
+    bool connectionObserved;
+    uint32_t driverConnectionEpoch;
+#endif
     timeMs_t lastActivityMs;
     mspPendingSystemRequest_e pendingRequest;
     mspState_e c_state;
@@ -125,3 +130,9 @@ int mspSerialPush(uint8_t cmd, const uint8_t *data, int datalen);
 int mspSerialPushVersion(uint8_t cmd, const uint8_t *data, int datalen, mspVersion_e version);
 uint32_t mspSerialTxBytesFree(serialPort_t *port);
 mspPort_t * mspSerialPortFind(const struct serialPort_s *serialPort);
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+uint32_t mspSerialGetCurrentOwner(void);
+void mspSerialInitRecovery(void);
+void mspSerialRecoveryProcess(void);
+#endif

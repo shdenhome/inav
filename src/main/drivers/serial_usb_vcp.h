@@ -32,3 +32,9 @@ serialPort_t *usbVcpOpen(void);
 struct serialPort_s;
 uint32_t usbVcpGetBaudRate(struct serialPort_s *instance);
 portOptions_t usbVcpGetLineCoding(void);
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+uint32_t usbVcpConnectionEpoch(void);
+bool usbVcpIsTransmitIdle(void);
+void usbVcpDiscardInput(void);
+#endif

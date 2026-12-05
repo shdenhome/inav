@@ -22,6 +22,9 @@
 #include "stdlib.h"
 
 #include "platform.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "drivers/i2c_device_catalog.h"
+#endif
 
 #include "build/debug.h"
 
@@ -224,8 +227,62 @@ PG_RESET_TEMPLATE(batteryMetersConfig_t, batteryMetersConfig,
 
 );
 
+static const batteryMetersConfig_t *batteryMeasurementCalibration(void)
+{
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    static batteryMetersConfig_t calibration;
+    static bool captured;
+    const batteryMetersConfig_t *live = batteryMetersConfig();
+    if (!captured) { calibration = *live; captured = true; }
+    const i2cDeviceAddressDependencies_t *boot = i2cDeviceAddressBootDependencies();
+    if (i2cDeviceAddressHasBootSnapshot()) {
+        bool inaRouteMatches = true;
+#ifdef USE_INA226
+        inaRouteMatches = live->ina226.i2cBus == boot->ina226Bus && live->ina226.i2cAddress == boot->ina226Address;
+#endif
+#ifdef USE_ADC
+        if (live->voltage.type == boot->batteryVoltageType &&
+            (live->voltage.type != VOLTAGE_SENSOR_INA226 || inaRouteMatches)) { calibration.voltage = live->voltage; }
+#endif
+        if (live->current.type == boot->batteryCurrentType &&
+            (live->current.type != CURRENT_SENSOR_INA226 || inaRouteMatches)) {
+            calibration.current = live->current;
+#ifdef USE_INA226
+            calibration.ina226.shuntResistanceMicroOhm = live->ina226.shuntResistanceMicroOhm;
+#endif
+        }
+    }
+    return &calibration;
+#else
+    return batteryMetersConfig();
+#endif
+}
+
+#ifdef USE_ADC
+static voltageSensor_e batteryVoltageSensorType(void)
+{
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    return i2cDeviceAddressHasBootSnapshot()
+        ? i2cDeviceAddressBootDependencies()->batteryVoltageType : VOLTAGE_SENSOR_NONE;
+#else
+    return batteryMetersConfig()->voltage.type;
+#endif
+}
+#endif
+
+static currentSensor_e batteryCurrentSensorType(void)
+{
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    return i2cDeviceAddressHasBootSnapshot()
+        ? i2cDeviceAddressBootDependencies()->batteryCurrentType : CURRENT_SENSOR_NONE;
+#else
+    return batteryMetersConfig()->current.type;
+#endif
+}
+
 void batteryInit(void)
 {
+    batteryMeasurementCalibration();
     batteryState = BATTERY_NOT_PRESENT;
     batteryCellCount = 0;
     batteryFullVoltage = 0;
@@ -236,14 +293,23 @@ void batteryInit(void)
 
 #if defined(USE_INA226)
     ina226Detected = false;
-    bool ina226Configured = batteryMetersConfig()->current.type == CURRENT_SENSOR_INA226;
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    const i2cDeviceAddressDependencies_t *boot = i2cDeviceAddressBootDependencies();
+    const bool ina226Configured = i2cDeviceAddressHasBootSnapshot() && boot->ina226Enabled;
+#else
+    bool ina226Configured = batteryCurrentSensorType() == CURRENT_SENSOR_INA226;
 #ifdef USE_ADC
-    ina226Configured = ina226Configured || batteryMetersConfig()->voltage.type == VOLTAGE_SENSOR_INA226;
+    ina226Configured = ina226Configured || batteryVoltageSensorType() == VOLTAGE_SENSOR_INA226;
+#endif
 #endif
     if (ina226Configured) {
         ina226Detected = ina226Init(&ina226Dev,
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            boot->ina226Bus, boot->ina226Address);
+#else
             batteryMetersConfig()->ina226.i2cBus,
             batteryMetersConfig()->ina226.i2cAddress);
+#endif
     }
 #endif
 }
@@ -330,7 +396,7 @@ static void updateBatteryVoltage(timeUs_t timeDelta, bool justConnected)
 {
     static pt1Filter_t vbatFilterState;
 
-    switch (batteryMetersConfig()->voltage.type) {
+    switch (batteryVoltageSensorType()) {
         case VOLTAGE_SENSOR_ADC:
             {
                 vbat = getVBatSample();
@@ -569,14 +635,14 @@ bool isBatteryVoltageConfigured(void)
 uint16_t getVBatSample(void) {
     // calculate battery voltage based on ADC reading
     // result is Vbatt in 0.01V steps. 3.3V = ADC Vref, 0xFFF = 12bit adc, 1100 = 11:1 voltage divider (10k:1k)
-    return (uint64_t)adcGetChannel(ADC_BATTERY) * batteryMetersConfig()->voltage.scale * ADCVREF / (0xFFF * 1000);
+    return (uint64_t)adcGetChannel(ADC_BATTERY) * batteryMeasurementCalibration()->voltage.scale * ADCVREF / (0xFFF * 1000);
 }
 #endif
 
 #ifdef USE_ADC
 uint16_t getBatteryVoltageSample(void)
 {
-    switch (batteryMetersConfig()->voltage.type) {
+    switch (batteryVoltageSensorType()) {
         case VOLTAGE_SENSOR_ADC:
             return getVBatSample();
 #if defined(USE_ESC_SENSOR)
@@ -678,7 +744,7 @@ uint32_t getBatteryRemainingCapacity(void)
 
 bool isAmperageConfigured(void)
 {
-    return feature(FEATURE_CURRENT_METER) && batteryMetersConfig()->current.type != CURRENT_SENSOR_NONE;
+    return feature(FEATURE_CURRENT_METER) && batteryCurrentSensorType() != CURRENT_SENSOR_NONE;
 }
 
 int16_t getAmperage(void)
@@ -688,10 +754,11 @@ int16_t getAmperage(void)
 
 int16_t getAmperageSample(void)
 {
-    switch (batteryMetersConfig()->current.type) {
+    switch (batteryCurrentSensorType()) {
         case CURRENT_SENSOR_ADC: {
-            int32_t microvolts = ((uint32_t)adcGetChannel(ADC_CURRENT) * ADCVREF * 100) / 0xFFF * 10 - (int32_t)batteryMetersConfig()->current.offset * 100;
-            return microvolts / batteryMetersConfig()->current.scale; // current in 0.01A steps
+            int32_t microvolts = ((uint32_t)adcGetChannel(ADC_CURRENT) * ADCVREF * 100) / 0xFFF * 10 - (int32_t)batteryMeasurementCalibration()->current.offset * 100;
+            const int16_t scale = batteryMeasurementCalibration()->current.scale;
+            return scale ? microvolts / scale : 0; // current in 0.01A steps
         }
 #if defined(USE_ESC_SENSOR)
         case CURRENT_SENSOR_ESC: {
@@ -718,7 +785,7 @@ int16_t getAmperageSample(void)
 #if defined(USE_INA226)
         case CURRENT_SENSOR_INA226: {
             int16_t ina226Current;
-            return (ina226Detected && ina226ReadShuntCurrent(&ina226Dev, batteryMetersConfig()->ina226.shuntResistanceMicroOhm, &ina226Current))
+            return (ina226Detected && ina226ReadShuntCurrent(&ina226Dev, batteryMeasurementCalibration()->ina226.shuntResistanceMicroOhm, &ina226Current))
                 ? ina226Current
                 : 0;
         }
@@ -754,14 +821,14 @@ void currentMeterUpdate(timeUs_t timeDelta)
 {
     static int64_t mAhdrawnRaw = 0;
 
-    switch (batteryMetersConfig()->current.type) {
+    switch (batteryCurrentSensorType()) {
         case CURRENT_SENSOR_ADC:
             {
                 amperage = pt1FilterApply3(&amperageFilterState, getAmperageSample(), US2S(timeDelta));
                 break;
             }
         case CURRENT_SENSOR_VIRTUAL:
-            amperage = batteryMetersConfig()->current.offset;
+            amperage = batteryMeasurementCalibration()->current.offset;
             if (ARMING_FLAG(ARMED)) {
                 navigationFSMStateFlags_t stateFlags = navGetCurrentStateFlags();
                 bool allNav = navConfig()->general.flags.nav_overrides_motor_stop == NOMS_ALL_NAV && posControl.navState != NAV_STATE_IDLE;
@@ -774,7 +841,7 @@ void currentMeterUpdate(timeUs_t timeDelta)
                     throttleOffset = (throttleStickIsLow() && ifMotorstopFeatureEnabled()) ? 0 : (int32_t)rcCommand[THROTTLE] - 1000;
                 }
                 int32_t throttleFactor = throttleOffset + (throttleOffset * throttleOffset / 50);
-                amperage += throttleFactor * batteryMetersConfig()->current.scale / 1000;
+                amperage += throttleFactor * batteryMeasurementCalibration()->current.scale / 1000;
             }
             break;
 #if defined(USE_ESC_SENSOR)
@@ -821,7 +888,7 @@ void currentMeterUpdate(timeUs_t timeDelta)
         case CURRENT_SENSOR_INA226:
             {
                 int16_t ina226Current;
-                if (ina226Detected && ina226ReadShuntCurrent(&ina226Dev, batteryMetersConfig()->ina226.shuntResistanceMicroOhm, &ina226Current)) {
+                if (ina226Detected && ina226ReadShuntCurrent(&ina226Dev, batteryMeasurementCalibration()->ina226.shuntResistanceMicroOhm, &ina226Current)) {
                     amperage = pt1FilterApply3(&amperageFilterState, ina226Current, US2S(timeDelta));
                 } else {
                     amperage = 0;

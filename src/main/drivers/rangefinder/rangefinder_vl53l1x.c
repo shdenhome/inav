@@ -1690,6 +1690,7 @@ bool vl53l1xDetect(rangefinderDev_t * rangefinder)
     rangefinder->update = &vl53l1x_Update;
     rangefinder->read = &vl53l1x_GetDistance;
 
+    busDeviceReportDetected(rangefinder->busDev);
     return true;
 }
 

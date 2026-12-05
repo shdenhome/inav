@@ -156,8 +156,10 @@ static int8_t CDC_Itf_Init(void)
   USBD_CDC_SetTxBuffer(&USBD_Device, UserTxBuffer, 0);
   USBD_CDC_SetRxBuffer(&USBD_Device, UsbRxBuffer);
 
+#ifndef USE_I2C_DEVICE_ADDRESSES
   ctrlLineStateCb = NULL;
   baudRateCb = NULL;
+#endif
   
   // Reset RX flow control state
   AppRxPtrIn = 0;
@@ -178,7 +180,9 @@ static int8_t CDC_Itf_Init(void)
   */
 static int8_t CDC_Itf_DeInit(void)
 {
-
+#ifdef USE_I2C_DEVICE_ADDRESSES
+  if (ctrlLineStateCb) { ctrlLineStateCb(ctrlLineStateCbContext, 0); }
+#endif
   return (USBD_OK);
 }
 
@@ -241,12 +245,17 @@ static int8_t CDC_Itf_Control (uint8_t cmd, uint8_t* pbuf, uint16_t length)
     break;
 
   case CDC_SET_CONTROL_LINE_STATE:
-    // If a callback is provided, tell the upper driver of changes in DTR/RTS state
-    if (pbuf && (length == sizeof (uint16_t))) {
-         if (ctrlLineStateCb) {
-             ctrlLineStateCb(ctrlLineStateCbContext, *((uint16_t *)pbuf));
-         }
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (pbuf && (length == 0 || length == sizeof(uint16_t))) {
+        const uint16_t state = length == 0 ? ((const USBD_SetupReqTypedef *)pbuf)->wValue
+            : (uint16_t)pbuf[0] | ((uint16_t)pbuf[1] << 8);
+        if (ctrlLineStateCb) { ctrlLineStateCb(ctrlLineStateCbContext, state); }
     }
+#else
+    if (pbuf && length == sizeof(uint16_t) && ctrlLineStateCb) {
+        ctrlLineStateCb(ctrlLineStateCbContext, *((uint16_t *)pbuf));
+    }
+#endif
     break;
 
   case CDC_SEND_BREAK:
@@ -459,6 +468,25 @@ uint32_t CDC_Receive_BytesAvailable(void)
     /* return the bytes available in the receive circular buffer */
     return (AppRxPtrIn + APP_RX_DATA_SIZE - AppRxPtrOut) % APP_RX_DATA_SIZE;
 }
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+void CDC_DiscardReceivedData(void)
+{
+    // Consumer context only; DTR IRQ changes epoch, never drains an in-progress read.
+    AppRxPtrOut = AppRxPtrIn;
+    if (packetReceiveStalled && usbIsConfigured()) {
+        packetReceiveStalled = false;
+        USBD_CDC_ReceivePacket(&USBD_Device);
+    }
+}
+
+uint8_t CDC_TransmitIdle(void)
+{
+    const USBD_CDC_HandleTypeDef *cdc = (const USBD_CDC_HandleTypeDef *)USBD_Device.pClassData;
+    return cdc && (*(volatile uint32_t *)&UserTxBufPtrIn == *(volatile uint32_t *)&UserTxBufPtrOut)
+        && (*(volatile const uint32_t *)&cdc->TxState == 0);
+}
+#endif
 
 uint32_t CDC_Send_FreeBytes(void)
 {

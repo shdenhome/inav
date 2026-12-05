@@ -24,6 +24,11 @@
 
 #include "common/log.h" //for MSP_SIMULATOR
 #include "platform.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "config/i2c_device_addresses.h"
+#include "msp/msp_i2c_device_addresses.h"
+#include "msp/msp_i2c_device_addresses_codec.h"
+#endif
 
 #include "blackbox/blackbox.h"
 
@@ -68,6 +73,7 @@
 
 #include "fc/fc_core.h"
 #include "fc/config.h"
+#include "fc/i2c_legacy_config.h"
 #include "fc/control_profile.h"
 #include "fc/fc_msp.h"
 #include "fc/fc_msp_box.h"
@@ -2304,10 +2310,11 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
 
     switch (cmdMSP) {
     case MSP_SELECT_SETTING:
-        if (sbufReadU8Safe(&tmp_u8, src) && (!ARMING_FLAG(ARMED)))
-            setConfigProfileAndWriteEEPROM(tmp_u8);
-        else
+        if (sbufReadU8Safe(&tmp_u8, src) && (!ARMING_FLAG(ARMED))) {
+            if (!setConfigProfileAndWriteEEPROM(tmp_u8)) { return MSP_RESULT_ERROR; }
+        } else {
             return MSP_RESULT_ERROR;
+        }
         break;
 
     case MSP_SET_HEAD:
@@ -2640,15 +2647,27 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
         break;
 
     case MSP2_INAV_SET_BATTERY2_CONFIG: {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        i2cLegacyConfigEdit_t edit;
+        i2cLegacyConfigEditInit(&edit);
+        if (!battery2ConfigDecode(src, battery2Config(), &edit.battery2)
+            || !i2cLegacyConfigEditCommit(&edit)) {
+            return MSP_RESULT_ERROR;
+        }
+#else
         battery2Config_t config;
         if (!battery2ConfigDecode(src, battery2Config(), &config)) {
             return MSP_RESULT_ERROR;
         }
         *battery2ConfigMutable() = config;
+#endif
         break;
     }
 
     case MSP_SET_MOTOR:
+#ifdef USE_I2C_DEVICE_ADDRESSES
+        if (i2cDeviceAddressRuntimeResetPending()) { return MSP_RESULT_ERROR; }
+#endif
         if (dataSize >= 8 * sizeof(uint16_t)) {
             for (int i = 0; i < 8; i++) {
                 const int16_t disarmed = sbufReadU16(src);
@@ -3058,31 +3077,44 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
 
     case MSP_SET_SENSOR_CONFIG:
         if (dataSize >= 6) {
-            accelerometerConfigMutable()->acc_hardware = sbufReadU8(src);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            i2cLegacyConfigEdit_t edit;
+            i2cLegacyConfigEditInit(&edit);
+#define SET_SENSOR(selector, field) edit.selector = sbufReadU8(src)
+#else
+#define SET_SENSOR(selector, field) field = sbufReadU8(src)
+#endif
+            SET_SENSOR(accelerometer, accelerometerConfigMutable()->acc_hardware);
 #ifdef USE_BARO
-            barometerConfigMutable()->baro_hardware = sbufReadU8(src);
+            SET_SENSOR(barometer, barometerConfigMutable()->baro_hardware);
 #else
             sbufReadU8(src);
 #endif
 #ifdef USE_MAG
-            compassConfigMutable()->mag_hardware = sbufReadU8(src);
+            SET_SENSOR(compass, compassConfigMutable()->mag_hardware);
 #else
             sbufReadU8(src);
 #endif
 #ifdef USE_PITOT
-            pitotmeterConfigMutable()->pitot_hardware = sbufReadU8(src);
+            SET_SENSOR(pitot, pitotmeterConfigMutable()->pitot_hardware);
 #else
             sbufReadU8(src);
 #endif
 #ifdef USE_RANGEFINDER
-            rangefinderConfigMutable()->rangefinder_hardware = sbufReadU8(src);
+            SET_SENSOR(rangefinder, rangefinderConfigMutable()->rangefinder_hardware);
 #else
             sbufReadU8(src);        // rangefinder hardware
 #endif
 #ifdef USE_OPFLOW
-            opticalFlowConfigMutable()->opflow_hardware = sbufReadU8(src);
+            SET_SENSOR(opticalFlow, opticalFlowConfigMutable()->opflow_hardware);
 #else
             sbufReadU8(src);        // optical flow hardware
+#endif
+#undef SET_SENSOR
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            if (!i2cLegacyConfigEditCommit(&edit)) {
+                return MSP_RESULT_ERROR;
+            }
 #endif
         } else
             return MSP_RESULT_ERROR;
@@ -3191,10 +3223,18 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
     case MSP_RESET_CONF:
         if (!ARMING_FLAG(ARMED)) {
             suspendRxSignal();
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            if (!i2cLegacyResetConfig()) {
+                resumeRxSignal();
+                return MSP_RESULT_ERROR;
+            }
+#else
             resetEEPROM();
-            writeEEPROM();
-            readEEPROM();
+#endif
+            const bool saved = writeEEPROM();
+            if (saved) { readEEPROM(); }
             resumeRxSignal();
+            if (!saved) { return MSP_RESULT_ERROR; }
         } else
             return MSP_RESULT_ERROR;
         break;
@@ -3225,9 +3265,10 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
     case MSP_EEPROM_WRITE:
         if (!ARMING_FLAG(ARMED)) {
             suspendRxSignal();
-            writeEEPROM();
-            readEEPROM();
+            const bool saved = writeEEPROM();
+            if (saved) { readEEPROM(); }
             resumeRxSignal();
+            if (!saved) { return MSP_RESULT_ERROR; }
         } else
             return MSP_RESULT_ERROR;
         break;
@@ -3505,8 +3546,17 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
 
     case MSP_SET_FEATURE:
         if (dataSize >= 4) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            i2cLegacyConfigEdit_t edit;
+            i2cLegacyConfigEditInit(&edit);
+            edit.features = sbufReadU32(src);
+            if (!i2cLegacyConfigEditCommit(&edit)) {
+                return MSP_RESULT_ERROR;
+            }
+#else
             featureClearAll();
             featureSet(sbufReadU32(src)); // features bitmap
+#endif
             rxUpdateRSSISource(); // For FEATURE_RSSI_ADC
         } else
             return MSP_RESULT_ERROR;
@@ -3540,10 +3590,22 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
 
     case MSP_SET_CURRENT_METER_CONFIG:
         if (dataSize >= 7) {
+#ifdef USE_I2C_DEVICE_ADDRESSES
+            i2cLegacyConfigEdit_t edit;
+            i2cLegacyConfigEditInit(&edit);
+            edit.batteryMeters.current.scale = sbufReadU16(src);
+            edit.batteryMeters.current.offset = sbufReadU16(src);
+            edit.batteryMeters.current.type = sbufReadU8(src);
+            edit.capacity = sbufReadU16(src);
+            if (!i2cLegacyConfigEditCommit(&edit)) {
+                return MSP_RESULT_ERROR;
+            }
+#else
             batteryMetersConfigMutable()->current.scale = sbufReadU16(src);
             batteryMetersConfigMutable()->current.offset = sbufReadU16(src);
             batteryMetersConfigMutable()->current.type = sbufReadU8(src);
             currentBatteryProfileMutable->capacity.value = sbufReadU16(src);
+#endif
         } else
             return MSP_RESULT_ERROR;
         break;
@@ -3924,7 +3986,7 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
 
     case MSP2_INAV_SELECT_BATTERY_PROFILE:
         if (!ARMING_FLAG(ARMED) && sbufReadU8Safe(&tmp_u8, src)) {
-                setConfigBatteryProfileAndWriteEEPROM(tmp_u8);
+                if (!setConfigBatteryProfileAndWriteEEPROM(tmp_u8)) { return MSP_RESULT_ERROR; }
         } else {
             return MSP_RESULT_ERROR;
         }
@@ -3958,7 +4020,7 @@ static mspResult_e mspFcProcessInCommand(uint16_t cmdMSP, sbuf_t *src)
 
     case MSP2_INAV_SELECT_MIXER_PROFILE:
         if (!ARMING_FLAG(ARMED) && sbufReadU8Safe(&tmp_u8, src)) {
-                setConfigMixerProfileAndWriteEEPROM(tmp_u8);
+                if (!setConfigMixerProfileAndWriteEEPROM(tmp_u8)) { return MSP_RESULT_ERROR; }
         } else {
             return MSP_RESULT_ERROR;
         }
@@ -4314,6 +4376,12 @@ static bool mspSetSettingCommand(sbuf_t *dst, sbuf_t *src)
                 if (val > max) {
                     return false;
                 }
+#ifdef USE_I2C_DEVICE_ADDRESSES
+                const i2cLegacySettingResult_e result = i2cLegacySetU8(settingGetIndex(setting), val);
+                if (result != I2C_LEGACY_SETTING_UNHANDLED) {
+                    return result == I2C_LEGACY_SETTING_ACCEPTED;
+                }
+#endif
                 if (ptr == &motorConfigMutable()->motorPwmProtocol) {
                     if (!mspSetMotorProtocol(val)) {
                         return false;
@@ -5387,6 +5455,9 @@ static mspResult_e mspProcessSensorCommand(uint16_t cmdMSP, sbuf_t *src)
  */
 mspResult_e mspFcProcessCommand(mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *mspPostProcessFn)
 {
+    reply->cmd = cmd->cmd;
+    reply->flags = 0;
+    reply->result = MSP_RESULT_ERROR;
     mspResult_e ret = MSP_RESULT_ACK;
     sbuf_t *dst = &reply->buf;
     sbuf_t *src = &cmd->buf;
@@ -5395,6 +5466,11 @@ mspResult_e mspFcProcessCommand(mspPacket_t *cmd, mspPacket_t *reply, mspPostPro
     // initialize reply by default
     reply->cmd = cmd->cmd;
 
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (cmdMSP == I2C_ADDRESS_WIRE_READ_COMMAND || cmdMSP == I2C_ADDRESS_WIRE_WRITE_COMMAND) {
+        ret = mspI2cDeviceAddresses(cmd, reply);
+    } else
+#endif
     if (MSP2_IS_SENSOR_MESSAGE(cmdMSP)) {
         ret = mspProcessSensorCommand(cmdMSP, src);
     } else if (mspFcProcessOutCommand(cmdMSP, dst, mspPostProcessFn)) {
@@ -5429,3 +5505,29 @@ void mspFcInit(void)
 {
     initActiveBoxIds();
 }
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+static void recoveryResetPost(serialPort_t *port) { UNUSED(port); systemReset(); }
+mspResult_e mspFcProcessRecoveryCommand(mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *post)
+{
+    reply->cmd = cmd->cmd;
+    mspResult_e result = MSP_RESULT_ERROR;
+    if (!cmd->flags && (cmd->cmd == I2C_ADDRESS_WIRE_READ_COMMAND || cmd->cmd == I2C_ADDRESS_WIRE_WRITE_COMMAND)) {
+        uint8_t op = sbufBytesRemaining(&cmd->buf) >= 4 ? sbufPtr(&cmd->buf)[3] : 255;
+        if (cmd->cmd == I2C_ADDRESS_WIRE_READ_COMMAND || op == 19 || op == 20 || op == 21) {
+            result = mspI2cDeviceAddresses(cmd, reply);
+        }
+    } else if (!cmd->flags && sbufBytesRemaining(&cmd->buf) == 0 && sbufBytesRemaining(&reply->buf) >= 128) {
+        switch (cmd->cmd) {
+        case MSP_API_VERSION: case MSP_FC_VARIANT: case MSP_FC_VERSION:
+        case MSP_BOARD_INFO: case MSP_BUILD_INFO: case MSP_UID:
+            result = mspFcProcessOutCommand(cmd->cmd, &reply->buf, NULL) ? MSP_RESULT_ACK : MSP_RESULT_ERROR;
+            break;
+        case MSP_REBOOT: *post = recoveryResetPost; result = MSP_RESULT_ACK; break;
+        default: break;
+        }
+    }
+    reply->flags = 0; reply->result = result;
+    return result;
+}
+#endif

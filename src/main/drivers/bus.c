@@ -31,6 +31,9 @@
 
 #include "drivers/bus.h"
 #include "drivers/io.h"
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "drivers/i2c_device_catalog.h"
+#endif
 
 #define BUSDEV_MAX_DEVICES 16
 
@@ -81,6 +84,17 @@ static bool busDevInit_I2C(busDevice_t * dev, const busDeviceDescriptor_t * desc
     dev->irqPin = IOGetByTag(descriptor->irqPin);
     dev->busdev.i2c.i2cBus = descriptor->busdev.i2c.i2cBus;
     dev->busdev.i2c.address = descriptor->busdev.i2c.address;
+#ifdef USE_I2C_DEVICE_ADDRESSES
+    if (!i2cDeviceAddressHasBootSnapshot()) {
+        return false;
+    }
+    i2cDeviceAddressEntry_t key;
+    if (i2cDeviceCatalogKeyForNative(descriptor->devHwType, descriptor->tag,
+        descriptor->busdev.i2c.i2cBus + 1, &key)) {
+        dev->busdev.i2c.address = i2cDeviceAddressResolve(key.endpointId, key.instance, key.bus,
+            descriptor->busdev.i2c.address);
+    }
+#endif
     return true;
 }
 #endif
@@ -102,6 +116,21 @@ static bool busDevInit_SPI(busDevice_t * dev, const busDeviceDescriptor_t * desc
     }
 
     return false;
+}
+#endif
+
+#ifdef USE_I2C_DEVICE_ADDRESSES
+void busDeviceReportDetected(const busDevice_t *dev)
+{
+    if (!dev || dev->busType != BUSTYPE_I2C || !dev->descriptorPtr) { return; }
+    i2cDeviceAddressEntry_t key;
+    const uint16_t hardware = dev->descriptorPtr->devHwType;
+    /* Catalog ownership remains unchanged. Resolve only the model dictionary here;
+     * Multi-MAG and INA can use a different physical bus/address than their template. */
+    if (!i2cDeviceCatalogKeyForNative(hardware, 0, 1, &key) &&
+        !i2cDeviceCatalogKeyForNative(hardware, 0, 2, &key)) { return; }
+    i2cDeviceCatalogRecordDetected(key.endpointId, key.instance,
+        dev->busdev.i2c.i2cBus + 1, dev->busdev.i2c.address);
 }
 #endif
 

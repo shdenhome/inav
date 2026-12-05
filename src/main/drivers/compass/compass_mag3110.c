@@ -142,6 +142,7 @@ bool mag3110detect(magDev_t * mag)
     mag->init = mag3110Init;
     mag->read = mag3110Read;
 
+    busDeviceReportDetected(mag->busDev);
     return true;
 }
 #endif

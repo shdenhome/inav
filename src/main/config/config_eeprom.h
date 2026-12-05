@@ -25,5 +25,14 @@
 
 bool isEEPROMContentValid(void);
 bool loadEEPROM(void);
-void writeConfigToEEPROM(void);
+bool writeConfigToEEPROM(void);
+#ifdef USE_I2C_DEVICE_ADDRESSES
+bool writeConfigToEEPROMForI2cRecovery(void);
+void i2cAddressConfirmBootFlash(void);
+#endif
+#ifdef USE_I2C_DEVICE_ADDRESSES
+#include "config/i2c_device_addresses.h"
+const i2cDeviceAddressInspection_t *getI2CAddressBootInspection(void);
+bool writeConfigToEEPROMControlled(void);
+#endif
 uint16_t getEEPROMConfigSize(void);

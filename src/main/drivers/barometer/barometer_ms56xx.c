@@ -278,6 +278,7 @@ bool ms5611Detect(baroDev_t *baro)
 
     baro->calculate = ms5611_calculate;
 
+    busDeviceReportDetected(baro->busDev);
     return true;
 }
 #endif

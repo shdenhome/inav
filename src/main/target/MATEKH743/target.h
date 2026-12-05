@@ -140,6 +140,10 @@
 // *************** UART *****************************
 #define USE_VCP
 
+#if defined(MATEKH743HD) && !defined(CONFIG_IN_EXTERNAL_FLASH) && !defined(CONFIG_IN_FILE) && !defined(CONFIG_IN_RAM)
+#define USE_I2C_DEVICE_ADDRESSES
+#endif
+
 #define USE_UART1
 #define UART1_TX_PIN            PA9
 #define UART1_RX_PIN            PA10
