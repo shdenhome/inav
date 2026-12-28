@@ -82,7 +82,20 @@ static bool battery2DetectSensor(void)
     return boot && boot->ina2xxEnabled && i2cDeviceAddressHasBootSnapshot()
         && ina2xxInit(&battery2Ina, BATTERY2_I2C_BUS, boot->ina2xxAddress, 0);
 #else
-    return ina2xxInit(&battery2Ina, BATTERY2_I2C_BUS, battery2Config()->currentI2cAddress, 0);
+    const uint8_t address = battery2Config()->currentI2cAddress;
+#ifdef USE_INA226
+    const batteryMetersConfig_t *primary = batteryMetersConfig();
+    bool primaryUsesIna226 = primary->current.type == CURRENT_SENSOR_INA226;
+#ifdef USE_ADC
+    primaryUsesIna226 = primaryUsesIna226 || primary->voltage.type == VOLTAGE_SENSOR_INA226;
+#endif
+    // On targets without the I2C address registry, keep the primary meter's endpoint exclusive.
+    if (primaryUsesIna226 && primary->ina226.i2cBus == BATTERY2_I2C_BUS + 1
+        && primary->ina226.i2cAddress == address) {
+        return false;
+    }
+#endif
+    return ina2xxInit(&battery2Ina, BATTERY2_I2C_BUS, address, 0);
 #endif
 }
 #endif

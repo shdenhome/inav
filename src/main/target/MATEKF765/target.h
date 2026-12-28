@@ -78,6 +78,11 @@
 #define I2C2_SCL                PB10
 #define I2C2_SDA                PB11
 
+#if !defined(MATEKF765SE)
+#define USE_BATTERY2_INA2XX
+#define BATTERY2_I2C_BUS        I2CDEV_2
+#endif
+
 #define USE_BARO
 #define BARO_I2C_BUS            BUS_I2C2
 #define USE_BARO_BMP280

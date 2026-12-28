@@ -18,6 +18,7 @@ typedef enum {
     INA2XX_DEVICE_NONE,
     INA2XX_DEVICE_228,
     INA2XX_DEVICE_238,
+    INA2XX_DEVICE_226,
 } ina2xxDeviceType_e;
 
 typedef struct ina2xxDev_s {

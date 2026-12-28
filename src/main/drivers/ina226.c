@@ -146,15 +146,25 @@ bool ina226ReadBusVoltage(ina226Dev_t *dev, uint16_t *centiVolts)
     return true;
 }
 
-bool ina226ReadShuntCurrent(ina226Dev_t *dev, uint32_t shuntMicroOhm, int16_t *centiAmps)
+bool ina226ReadRawShuntVoltage(ina226Dev_t *dev, int16_t *rawShuntVoltage)
 {
-    uint16_t rawShuntVoltage;
-
-    if (!centiAmps || !ina226ReadRegister(dev, INA226_REG_SHUNT_VOLTAGE, &rawShuntVoltage)) {
+    uint16_t raw;
+    if (!rawShuntVoltage || !ina226ReadRegister(dev, INA226_REG_SHUNT_VOLTAGE, &raw)) {
         return false;
     }
 
-    *centiAmps = ina226ShuntVoltageToCentiamps((int16_t)rawShuntVoltage, shuntMicroOhm);
+    *rawShuntVoltage = (int16_t)raw;
+    return true;
+}
+
+bool ina226ReadShuntCurrent(ina226Dev_t *dev, uint32_t shuntMicroOhm, int16_t *centiAmps)
+{
+    int16_t rawShuntVoltage;
+    if (!centiAmps || !ina226ReadRawShuntVoltage(dev, &rawShuntVoltage)) {
+        return false;
+    }
+
+    *centiAmps = ina226ShuntVoltageToCentiamps(rawShuntVoltage, shuntMicroOhm);
     return true;
 }
 

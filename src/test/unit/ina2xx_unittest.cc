@@ -31,6 +31,7 @@ static bool fakeRegisterReadable[256];
 static bool fakeInitSucceeds;
 static bool fakeDeInitCalled;
 static uint8_t fakeInitTag;
+static unsigned fakeWriteCount;
 
 static void resetFakeBus(void)
 {
@@ -41,6 +42,7 @@ static void resetFakeBus(void)
     fakeInitSucceeds = true;
     fakeDeInitCalled = false;
     fakeInitTag = 0;
+    fakeWriteCount = 0;
     fakeBusDevice.busType = BUSTYPE_I2C;
 }
 
@@ -83,6 +85,7 @@ extern "C" {
 
     bool busWriteBuf(const busDevice_t *busdev, uint8_t reg, const uint8_t *data, uint8_t length)
     {
+        fakeWriteCount++;
         EXPECT_EQ(&fakeBusDevice, busdev);
         EXPECT_EQ(2, length);
         if (length != 2) {
@@ -142,16 +145,49 @@ TEST(INA2XX, DetectsINA238AndConvertsMeasurements)
     EXPECT_EQ(1000, current);
 }
 
+TEST(INA2XX, DetectsINA226AndReadsBatteryVoltageAndSignedShuntVoltage)
+{
+    resetFakeBus();
+    setFakeRegister(0xFE, 0x5449, 2); // INA226 manufacturer ID
+    setFakeRegister(0xFF, 0x2261, 2); // INA226 die ID and revision
+    setFakeRegister(0x02, 9600, 2); // 12 V
+    setFakeRegister(0x01, 801, 2); // 2002.5 uV
+
+    ina2xxDev_t dev = {};
+    ASSERT_TRUE(ina2xxInit(&dev, I2CDEV_2, 0x46, 0));
+    EXPECT_EQ(INA2XX_DEVICE_226, dev.type);
+    EXPECT_EQ(I2CDEV_2, dev.busDev->busdev.i2c.i2cBus);
+    EXPECT_EQ(0x46, dev.busDev->busdev.i2c.address);
+    EXPECT_EQ(0U, fakeWriteCount);
+
+    uint16_t voltage = 0;
+    int32_t shuntVoltage = 0;
+    ASSERT_TRUE(ina2xxReadBusVoltage(&dev, &voltage));
+    EXPECT_EQ(1200, voltage);
+    ASSERT_TRUE(ina2xxReadShuntVoltage(&dev, &shuntVoltage));
+    EXPECT_EQ(2003, shuntVoltage);
+
+    setFakeRegister(0x01, static_cast<uint16_t>(-801), 2);
+    ASSERT_TRUE(ina2xxReadShuntVoltage(&dev, &shuntVoltage));
+    EXPECT_EQ(-2003, shuntVoltage);
+
+    fakeRegisterReadable[0x01] = false;
+    EXPECT_FALSE(ina2xxReadShuntVoltage(&dev, &shuntVoltage));
+}
+
 TEST(INA2XX, RejectsUnexpectedChipIdAndI2cErrors)
 {
     resetFakeBus();
     setFakeRegister(INA2XX_REG_MANUFACTURER_ID, 0x1234, 2);
     setFakeRegister(INA2XX_REG_DEVICE_ID, 0x2281, 2);
+    setFakeRegister(0xFE, 0x5449, 2);
+    setFakeRegister(0xFF, 0x2190, 2);
 
     ina2xxDev_t dev = {};
     EXPECT_FALSE(ina2xxInit(&dev, I2CDEV_2, 0x41, 2));
     EXPECT_EQ(nullptr, dev.busDev);
     EXPECT_TRUE(fakeDeInitCalled);
+    EXPECT_EQ(0U, fakeWriteCount);
 
     resetFakeBus();
     setFakeRegister(INA2XX_REG_MANUFACTURER_ID, 0x5449, 2);

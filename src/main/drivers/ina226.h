@@ -27,6 +27,7 @@ typedef struct ina226Dev_s {
 bool ina226Init(ina226Dev_t *dev, uint8_t i2cBus, uint8_t i2cAddress);
 bool ina226Detect(ina226Dev_t *dev);
 bool ina226ReadBusVoltage(ina226Dev_t *dev, uint16_t *centiVolts);
+bool ina226ReadRawShuntVoltage(ina226Dev_t *dev, int16_t *rawShuntVoltage);
 bool ina226ReadShuntCurrent(ina226Dev_t *dev, uint32_t shuntMicroOhm, int16_t *centiAmps);
 
 uint16_t ina226BusVoltageToCentivolts(uint16_t rawBusVoltage);

@@ -29,6 +29,11 @@ MSP ANALOG voltage follows the selected Raw/Sag compensated mode, so calibration
 must use Raw. See Configurator docs/development/battery-calibration.md for the
 actual formulas, UI validation and ACK/readback state machine.
 
+The second battery I2C driver detects INA226, INA228, or INA238 at the configured
+address. On INA226 it reads bus and shunt voltage using the same register
+decoder as the first battery. The second battery applies its own current scale
+and offset. With zero offset, a 2,000 µΩ shunt corresponds to a scale of 20.
+
 Verification (no product image build): battery2_config_msp_unittest4 tests cover
 packet versions, rejected/truncated data and uint16 bounds; battery2_init_unittest
 covers24 source/scale combinations with nonzero offsets and repeated actual init.

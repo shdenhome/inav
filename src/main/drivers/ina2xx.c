@@ -16,6 +16,9 @@
 #if defined(USE_BATTERY2_INA2XX)
 
 #include "drivers/ina2xx.h"
+#ifdef USE_INA226
+#include "drivers/ina226.h"
+#endif
 
 #define INA2XX_REG_VBUS             0x05
 #define INA2XX_REG_VSHUNT           0x04
@@ -119,6 +122,22 @@ static bool ina2xxDetect(ina2xxDev_t *dev)
         && ina2xxWriteRegister16(dev, INA2XX_REG_SHUNT_CAL, INA2XX_SHUNT_CAL);
 }
 
+static bool ina2xxDetectDevice(ina2xxDev_t *dev)
+{
+    const bool initialized = ina2xxDetect(dev);
+#ifdef USE_INA226
+    // A recognized INA228/INA238 whose configuration failed must stay unavailable.
+    if (dev->type == INA2XX_DEVICE_NONE) {
+        ina226Dev_t ina226 = { .busDev = dev->busDev };
+        if (ina226Detect(&ina226)) {
+            dev->type = INA2XX_DEVICE_226;
+            return true;
+        }
+    }
+#endif
+    return initialized;
+}
+
 bool ina2xxInit(ina2xxDev_t *dev, I2CDevice i2cBus, uint8_t i2cAddress, uint8_t index)
 {
     if (!dev || i2cAddress < 0x40 || i2cAddress > 0x4F || !ina2xxI2cBusIsEnabled(i2cBus)) {
@@ -134,7 +153,7 @@ bool ina2xxInit(ina2xxDev_t *dev, I2CDevice i2cBus, uint8_t i2cAddress, uint8_t 
     dev->busDev->busdev.i2c.address = i2cAddress;
     dev->type = INA2XX_DEVICE_NONE;
 
-    if (!ina2xxDetect(dev)) {
+    if (!ina2xxDetectDevice(dev)) {
         ina2xxDeInit(dev);
         return false;
     }
@@ -157,6 +176,13 @@ bool ina2xxReadBusVoltage(ina2xxDev_t *dev, uint16_t *centiVolts)
     if (!dev || !centiVolts) {
         return false;
     }
+
+#ifdef USE_INA226
+    if (dev->type == INA2XX_DEVICE_226) {
+        ina226Dev_t ina226 = { .busDev = dev->busDev };
+        return ina226ReadBusVoltage(&ina226, centiVolts);
+    }
+#endif
 
     uint32_t raw;
     if (dev->type == INA2XX_DEVICE_228) {
@@ -231,6 +257,20 @@ bool ina2xxReadShuntVoltage(ina2xxDev_t *dev, int32_t *microVolts)
     if (!dev || !microVolts) {
         return false;
     }
+
+#ifdef USE_INA226
+    if (dev->type == INA2XX_DEVICE_226) {
+        ina226Dev_t ina226 = { .busDev = dev->busDev };
+        int16_t raw;
+        if (!ina226ReadRawShuntVoltage(&ina226, &raw)) {
+            return false;
+        }
+
+        // INA226 VSHUNT has a 2.5 uV/LSB resolution.
+        *microVolts = (raw * 5 + (raw >= 0 ? 1 : -1)) / 2;
+        return true;
+    }
+#endif
 
     int64_t result;
     if (dev->type == INA2XX_DEVICE_228) {
