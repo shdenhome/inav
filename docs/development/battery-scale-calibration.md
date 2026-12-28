@@ -34,6 +34,11 @@ address. On INA226 it reads bus and shunt voltage using the same register
 decoder as the first battery. The second battery applies its own current scale
 and offset. With zero offset, a 2,000 µΩ shunt corresponds to a scale of 20.
 
+On MATEKF765, the battery 2 ADC inputs are VB2 (PA4) and CU2 (PC5).
+Configurator seeds a voltage scale of 1100 for the 11:1 VB2 divider when
+switching from an uncalibrated I2C scale to ADC. MSP_BOARD_INFO capabilities
+bit 3 advertises firmware support for battery 2 ADC.
+
 Verification (no product image build): battery2_config_msp_unittest4 tests cover
 packet versions, rejected/truncated data and uint16 bounds; battery2_init_unittest
 covers24 source/scale combinations with nonzero offsets and repeated actual init.

@@ -525,6 +525,7 @@ static bool mspFcProcessOutCommand(uint16_t cmdMSP, sbuf_t *dst, mspPostProcessF
         // Bit 1: 1 iff the board supports software serial
         // Bit 2: 1 iff the board auto-detects compass mounting orientation during
         // magnetometer calibration (USE_MAG_CALIBRATION_ORIENTATION)
+        // Bit 3: 1 iff the firmware supports the ADC inputs for battery 2
         uint8_t capabilities = 0;
 #ifdef USE_VCP
         capabilities |= 1 << 0;
@@ -534,6 +535,9 @@ static bool mspFcProcessOutCommand(uint16_t cmdMSP, sbuf_t *dst, mspPostProcessF
 #endif
 #ifdef USE_MAG_CALIBRATION_ORIENTATION
         capabilities |= 1 << 2;
+#endif
+#ifdef USE_BATTERY2_ADC
+        capabilities |= 1 << 3;
 #endif
         sbufWriteU8(dst, capabilities);
 
